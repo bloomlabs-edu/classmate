@@ -236,8 +236,14 @@ export const verifyLearnerConnection = onRequest({ cors: false, invoker: 'public
 // one classroom they already have an ACTIVE connection to. Read-only;
 // see src/getAchievementsForLearnerEndpoint.js's own header comment for
 // the full design.
+//
+// `Cache-Control: private, no-store` on every response, success or
+// failure, matching getNotebookObligationsForLearner's own identical
+// convention — this endpoint's response can contain a real learner's
+// own badge data and must never be cached by any intermediary.
 // -----------------------------------------------------------------------
 export const getAchievementsForLearner = onRequest({ cors: false, invoker: 'public' }, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
   if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'method_not_allowed' });
 
   const { httpStatus, body } = await handleGetAchievementsForLearnerRequest({
