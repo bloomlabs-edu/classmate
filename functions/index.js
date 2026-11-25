@@ -50,6 +50,7 @@ import {
   handlePollDeviceSignIn,
 } from './src/deviceSignIn/deviceSignInEndpoints.js';
 import { handleVerifyLearnerConnectionRequest } from './src/verifyLearnerConnectionEndpoint.js';
+import { handleGetAchievementsForLearnerRequest } from './src/getAchievementsForLearnerEndpoint.js';
 import { handleGetNotebookObligationsForLearnerRequest } from './src/getNotebookObligationsForLearnerEndpoint.js';
 import { handleGetClassroomRosterForLearnerRequest } from './src/getClassroomRosterForLearnerEndpoint.js';
 import { handleActivateLearnerConnectionRequest } from './src/activateLearnerConnectionEndpoint.js';
@@ -220,6 +221,26 @@ export const verifyLearnerConnection = onRequest({ cors: false, invoker: 'public
   if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'method_not_allowed' });
 
   const { httpStatus, body } = await handleVerifyLearnerConnectionRequest({
+    authorizationHeader: req.get('Authorization'),
+    body: await readJsonBody(req),
+    deps: { adminDb: getFirestore() },
+  });
+  res.status(httpStatus).json(body);
+});
+
+// -----------------------------------------------------------------------
+// getAchievementsForLearner — a signed-in learner's own browser, via
+// Learning Hub's own backend proxy (never a browser directly to this
+// function, same server-to-server trust boundary as
+// verifyLearnerConnection above), reads their own Behaviour Badges for
+// one classroom they already have an ACTIVE connection to. Read-only;
+// see src/getAchievementsForLearnerEndpoint.js's own header comment for
+// the full design.
+// -----------------------------------------------------------------------
+export const getAchievementsForLearner = onRequest({ cors: false, invoker: 'public' }, async (req, res) => {
+  if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'method_not_allowed' });
+
+  const { httpStatus, body } = await handleGetAchievementsForLearnerRequest({
     authorizationHeader: req.get('Authorization'),
     body: await readJsonBody(req),
     deps: { adminDb: getFirestore() },
