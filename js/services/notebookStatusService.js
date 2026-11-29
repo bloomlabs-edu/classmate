@@ -103,8 +103,18 @@ function notebookIdentityKey(subjectId, notebookTypeId) {
   return `${subjectId}::${notebookTypeId}`;
 }
 
-/** A checkpoint has no "absent" concept and no closing window — every (checkpoint, record-or-absence) pair resolves to exactly one of the first four statuses, always actionable (see `actionable` on the returned item). */
+/**
+ * A checkpoint has no closing window (unlike WorkRequest's own
+ * `isOpen`) — every (checkpoint, record-or-absence) pair resolves to
+ * exactly one of the five statuses, always actionable (see
+ * `actionable` on the returned item). 'absent' (2026-11-29 addition)
+ * mirrors classifyWorkRequestStatus()'s own 'absent' bucket below —
+ * its own, dedicated status, never folded into 'awaitingSubmission',
+ * so a student awaiting submission after an absence is never
+ * misreported here as having failed to submit.
+ */
 function classifyCheckpoint(record) {
+  if (record?.submissionStatus === 'absent_awaiting_submission') return 'absent';
   if (!record || record.submissionStatus === 'not_submitted') return 'awaitingSubmission';
   if (record.reviewStatus === 'incomplete') return 'needsCorrection';
   if (record.reviewStatus === 'complete') return 'reviewed';

@@ -9,8 +9,43 @@
  * describes, applied concretely here — mirrors models/Goal.js's own
  * "no row until something is actually entered" pattern.
  *
- * `submissionStatus` — 'not_submitted' | 'submitted'.
+ * `submissionStatus` — 'not_submitted' | 'submitted' | 'absent_awaiting_submission'.
  * `reviewStatus` — 'not_reviewed' | 'complete' | 'incomplete'.
+ *
+ * ABSENCE (2026-11-29 addition) — 'absent_awaiting_submission' marks a
+ * student who was absent when this checkpoint was due. It is a THIRD,
+ * independent value of `submissionStatus` (never a flag layered on top
+ * of 'not_submitted') because it must never be classified, displayed,
+ * or counted as a failure to submit (see
+ * services/checkpointService.js's own getCheckpointSummary() and
+ * services/notebookStatusService.js's own classifyCheckpoint()).
+ *
+ * `absenceDate` — the date the teacher recorded the absence. Like
+ * `submittedDate`/`reviewedDate` below, a directly-correctable scalar
+ * fact, not derived from `history`. Left in place (never nulled) once
+ * set, even after the record later resolves to 'submitted' or
+ * 'not_submitted' — a historical fact about this checkpoint, and the
+ * reason isLate() (see checkpointService.js) treats any record that
+ * was ever marked absent as never late, regardless of how long
+ * submission ultimately took.
+ *
+ * `revisedDueDate` — ClassMate has no general per-student daily
+ * attendance feed to auto-detect "the student's first day back" (see
+ * checkpointService.js's own markAbsent() header comment) — a real
+ * product decision, not an oversight. This field exists so a future
+ * attendance integration can populate it; under today's
+ * teacher-controlled-only workflow it stays `null` for the entire time
+ * a record is 'absent_awaiting_submission' (an open-ended obligation,
+ * never auto-closed), and is never read by isLate().
+ *
+ * `history` — append-only audit trail of every submission-status
+ * transition, mirroring services/workRequestService.js's own
+ * established `entry.history.push({status, date})` convention (the
+ * only existing audit-trail precedent in this codebase), extended with
+ * `previousStatus`/`changedBy`/the due dates in effect at the time.
+ * Never rewritten or trimmed — a correction (e.g. Absent -> Not
+ * Submitted) appends a new entry; it never edits or removes the entry
+ * that recorded the original status.
  *
  * These are genuinely two independent dimensions, per explicit
  * product decision — but NOT every combination is valid. Exactly
@@ -96,6 +131,9 @@ export function createStudentCheckpointRecord({
   reviewedDate = null,
   teacherNote = '',
   badgeAwards = [],
+  absenceDate = null,
+  revisedDueDate = null,
+  history = [],
   updatedAt,
 } = {}) {
   return {
@@ -107,6 +145,9 @@ export function createStudentCheckpointRecord({
     reviewedDate,
     teacherNote,
     badgeAwards,
+    absenceDate,
+    revisedDueDate,
+    history,
     updatedAt: updatedAt || getCurrentIsoDate(),
   };
 }
