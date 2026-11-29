@@ -190,18 +190,35 @@ function findOrCreateRecord(checkpoint, studentId) {
  * services/workRequestService.js's own established
  * `entry.history.push({status, date})` convention (the only existing
  * audit-trail precedent in this codebase) rather than inventing a new
- * one. Only ever called when `submissionStatus` is genuinely changing
- * — never for a no-op re-save of the same status. Append-only: a
- * later correction adds a new entry, never edits or removes an
- * earlier one, so a correction can never silently erase the record of
- * an earlier mistake.
+ * one. Only ever called when something is genuinely changing — never
+ * for a no-op re-save of the same status (setSubmission()'s own check)
+ * or the same absenceDate/revisedDueDate (markAbsent()'s own check, see
+ * that function's own comment). Append-only: a later correction adds a
+ * new entry, never edits or removes an earlier one, so a correction can
+ * never silently erase the record of an earlier mistake.
+ *
+ * `previousAbsenceDate`/`previousRevisedDueDate` (2026-11-29 addition)
+ * — the absence-side counterpart to `previousStatus`/`newStatus`,
+ * always read against `record.absenceDate`/`record.revisedDueDate` as
+ * they stand AFTER the caller's own mutation (never re-derived here),
+ * exactly like the existing `revisedDueDate` field below already did.
+ * For a pure status transition that never touches absence fields (every
+ * setSubmission() call), `previousAbsenceDate` equals the record's own
+ * current `absenceDate` — there was no absence-side change to report,
+ * and this entry correctly reflects that rather than fabricating a
+ * `null` that would misrepresent an absence date genuinely still in
+ * effect (see setSubmission()'s own comment on why `absenceDate` is
+ * deliberately never cleared by that function).
  */
-function appendStatusHistory(checkpoint, record, { previousStatus, newStatus, actingUid }) {
+function appendStatusHistory(checkpoint, record, { previousStatus, newStatus, previousAbsenceDate, previousRevisedDueDate, actingUid }) {
   if (!record.history) record.history = [];
   record.history.push({
     id: generateId(),
     previousStatus,
     newStatus,
+    previousAbsenceDate: previousAbsenceDate ?? null,
+    absenceDate: record.absenceDate ?? null,
+    previousRevisedDueDate: previousRevisedDueDate ?? null,
     changedBy: actingUid ?? null,
     changedAt: getCurrentIsoDate(),
     checkpointDueDate: checkpoint.dueDate || null,
@@ -254,6 +271,8 @@ function appendStatusHistory(checkpoint, record, { previousStatus, newStatus, ac
 export function setSubmission(checkpoint, studentId, { status, submittedDate = null, actingUid } = {}) {
   const record = findOrCreateRecord(checkpoint, studentId);
   const previousStatus = record.submissionStatus;
+  const previousAbsenceDate = record.absenceDate;
+  const previousRevisedDueDate = record.revisedDueDate;
   record.submissionStatus = status;
   if (status === 'submitted') {
     record.submittedDate = submittedDate;
@@ -263,7 +282,7 @@ export function setSubmission(checkpoint, studentId, { status, submittedDate = n
     record.reviewedDate = null;
   }
   if (previousStatus !== status) {
-    appendStatusHistory(checkpoint, record, { previousStatus, newStatus: status, actingUid });
+    appendStatusHistory(checkpoint, record, { previousStatus, newStatus: status, previousAbsenceDate, previousRevisedDueDate, actingUid });
   }
   record.updatedAt = getCurrentIsoDate();
 }
@@ -337,6 +356,24 @@ export function computeRevisedDueDate(classroom, absenceDate) {
  * EXPLICIT, ENFORCEABLE signal for the obligation while it is STILL
  * open — see isRevisedDeadlinePassed().
  *
+ * AUDIT TRAIL ON RE-MARKING (2026-12-02 correction): a second
+ * markAbsent() call that keeps `submissionStatus` at
+ * 'absent_awaiting_submission' but changes `absenceDate` (and therefore
+ * `revisedDueDate`) is just as real a correction as a status transition
+ * — a teacher moving the known last-absent-day forward (or correcting
+ * it) changes what this student's own obligation actually requires, and
+ * must be just as auditable. This is checked as its own, separate
+ * condition from the status-transition check below (never folded into
+ * it), so EITHER a status change OR an absence-date change appends an
+ * entry — but an IDENTICAL re-save (same status, same absenceDate,
+ * hence the same recomputed revisedDueDate) appends nothing, exactly
+ * mirroring setSubmission()'s own "never for a no-op re-save" rule
+ * (see appendStatusHistory()'s own comment). `revisedDueDateChanged` is
+ * checked too, not just `absenceDateChanged`, for the one case where
+ * they could genuinely diverge without the other changing: the
+ * classroom's own calendar (a holiday added/removed) changing between
+ * two markAbsent() calls that happen to repeat the same absenceDate.
+ *
  * Resets submittedDate/reviewStatus/reviewedDate exactly like
  * setSubmission()'s own non-'submitted' branch (a student can't be
  * simultaneously absent and mid-review) — this function does not call
@@ -347,14 +384,27 @@ export function computeRevisedDueDate(classroom, absenceDate) {
 export function markAbsent(classroom, checkpoint, studentId, { absenceDate, actingUid } = {}) {
   const record = findOrCreateRecord(checkpoint, studentId);
   const previousStatus = record.submissionStatus;
+  const previousAbsenceDate = record.absenceDate;
+  const previousRevisedDueDate = record.revisedDueDate;
+
   record.submissionStatus = 'absent_awaiting_submission';
   record.absenceDate = absenceDate || getCurrentIsoDate();
   record.revisedDueDate = computeRevisedDueDate(classroom, record.absenceDate);
   record.submittedDate = null;
   record.reviewStatus = 'not_reviewed';
   record.reviewedDate = null;
-  if (previousStatus !== 'absent_awaiting_submission') {
-    appendStatusHistory(checkpoint, record, { previousStatus, newStatus: 'absent_awaiting_submission', actingUid });
+
+  const statusChanged = previousStatus !== 'absent_awaiting_submission';
+  const absenceDateChanged = previousAbsenceDate !== record.absenceDate;
+  const revisedDueDateChanged = previousRevisedDueDate !== record.revisedDueDate;
+  if (statusChanged || absenceDateChanged || revisedDueDateChanged) {
+    appendStatusHistory(checkpoint, record, {
+      previousStatus,
+      newStatus: 'absent_awaiting_submission',
+      previousAbsenceDate,
+      previousRevisedDueDate,
+      actingUid,
+    });
   }
   record.updatedAt = getCurrentIsoDate();
   return record;

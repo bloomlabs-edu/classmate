@@ -322,3 +322,59 @@ test('LIMITATION: entering the FIRST day of a multi-day absence instead of the L
   assert.equal(record.revisedDueDate, TUESDAY, 'computed from Monday+1 -- but Tuesday was ALSO a genuine absence day; this is the wrong answer the data model cannot detect on its own');
   assert.notEqual(record.revisedDueDate, WEDNESDAY, 'demonstrates the gap from the correct Decision 3 answer above, which depends entirely on the teacher choosing the right date');
 });
+
+// ---------------------------------------------------------------------
+// Audit trail on re-marking (2026-12-02 correction) -- a correction to
+// absenceDate/revisedDueDate is just as real a correction as a status
+// transition, even when submissionStatus itself stays
+// 'absent_awaiting_submission' throughout, and must be just as
+// auditable -- while an identical re-save (nothing actually changed)
+// must never append a duplicate entry.
+// ---------------------------------------------------------------------
+
+test('markAbsent: re-marking absent with a DIFFERENT absenceDate appends a new audit-history entry recording the correction', () => {
+  const classroom = classroomWithWeekdayPattern();
+  const checkpoint = buildCheckpoint(classroom, MONDAY);
+
+  checkpointService.markAbsent(classroom, checkpoint, 'stu1', { absenceDate: TUESDAY, actingUid: 'teacher1' });
+  let record = checkpointService.getRecordForStudent(checkpoint, 'stu1');
+  assert.equal(record.history.length, 1);
+  assert.equal(record.history[0].previousAbsenceDate, null);
+  assert.equal(record.history[0].absenceDate, TUESDAY);
+  assert.equal(record.history[0].previousRevisedDueDate, null);
+  assert.equal(record.history[0].revisedDueDate, WEDNESDAY);
+
+  // The teacher checks in again later: still absent, but now through Thursday.
+  checkpointService.markAbsent(classroom, checkpoint, 'stu1', { absenceDate: THURSDAY, actingUid: 'teacher2' });
+  record = checkpointService.getRecordForStudent(checkpoint, 'stu1');
+
+  assert.equal(record.submissionStatus, 'absent_awaiting_submission', 'the status itself never changed across this correction');
+  assert.equal(record.history.length, 2, 'the absence-date-only correction must still be audited, even with no status transition');
+
+  const correctionEntry = record.history[1];
+  assert.equal(correctionEntry.previousStatus, 'absent_awaiting_submission');
+  assert.equal(correctionEntry.newStatus, 'absent_awaiting_submission', 'status did not change -- this entry exists purely to record the date correction');
+  assert.equal(correctionEntry.previousAbsenceDate, TUESDAY, 'the previous last-absent-day is preserved');
+  assert.equal(correctionEntry.absenceDate, THURSDAY, 'the new last-absent-day is recorded');
+  assert.equal(correctionEntry.previousRevisedDueDate, WEDNESDAY);
+  assert.equal(correctionEntry.revisedDueDate, FRIDAY);
+  assert.equal(correctionEntry.changedBy, 'teacher2');
+
+  // The original entry is never rewritten or removed.
+  assert.equal(record.history[0].absenceDate, TUESDAY, 'the original entry must still read exactly as it did when first recorded');
+});
+
+test('markAbsent: re-marking absent with the IDENTICAL absenceDate never appends a duplicate history entry', () => {
+  const classroom = classroomWithWeekdayPattern();
+  const checkpoint = buildCheckpoint(classroom, MONDAY);
+
+  checkpointService.markAbsent(classroom, checkpoint, 'stu1', { absenceDate: TUESDAY, actingUid: 'teacher1' });
+  assert.equal(checkpointService.getRecordForStudent(checkpoint, 'stu1').history.length, 1);
+
+  // Re-saved with the exact same date -- nothing about this record actually changed.
+  checkpointService.markAbsent(classroom, checkpoint, 'stu1', { absenceDate: TUESDAY, actingUid: 'teacher1' });
+  const record = checkpointService.getRecordForStudent(checkpoint, 'stu1');
+
+  assert.equal(record.history.length, 1, 'an identical re-save must never append a duplicate entry');
+  assert.equal(record.revisedDueDate, WEDNESDAY, 'the stored value itself is unaffected either way');
+});
