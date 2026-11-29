@@ -99,6 +99,38 @@ import { getScoreDisplay, getProgressSummary } from './NotebookStudentRowDisplay
  * rules) and the icon's own color via currentColor.
  */
 export function getCellMeta(checkpoint, record) {
+  // 2026-11-29 addition — checked before the not_submitted branch below
+  // so an absent record is never misread as "not submitted" (a chip
+  // class this app's own established convention — see
+  // workRequestService.js's own 'absent' status — never reinterprets
+  // as a failure to submit). `gray` is an existing, currently-unused
+  // chip color (see .notebook-checkpoints__status-icon--gray), chosen
+  // specifically because it reads as neutral — neither the red of a
+  // failure nor the green of a success, matching "must not be treated
+  // as either a successful submission or a failure."
+  //
+  // Revised deadline (2026-11-29 — Task 2): once
+  // checkpointService.markAbsent() has computed a real
+  // `record.revisedDueDate`, it's surfaced directly in the label — the
+  // "explicit" half of "the revised deadline must be explicit and
+  // enforceable." While the obligation is STILL open and that date has
+  // already passed (checkpointService.isRevisedDeadlinePassed()), the
+  // chip switches to the same 'orange' warning tone the Incomplete
+  // status already uses below, rather than staying neutral gray
+  // forever — the "enforceable" half: a teacher scanning the grid can
+  // see at a glance which open absences are now overdue for a decision,
+  // without that visibility ever retroactively marking the eventual
+  // submission itself as late (see checkpointService.isLate()'s own
+  // comment on why those two stay deliberately separate).
+  if (record && record.submissionStatus === 'absent_awaiting_submission') {
+    const revisedLabel = record.revisedDueDate ? ` (due back ${formatDate(record.revisedDueDate)})` : '';
+    const overdue = checkpointService.isRevisedDeadlinePassed(record);
+    return {
+      label: `Absent – Awaiting Submission${revisedLabel}`,
+      chipClass: overdue ? 'orange' : 'gray',
+      icon: overdue ? 'alert-triangle' : 'user-x',
+    };
+  }
   if (!record || record.submissionStatus === 'not_submitted') {
     return { label: 'Not Submitted', chipClass: 'red', icon: 'x-circle' };
   }
@@ -358,6 +390,22 @@ export function renderNotebookCheckpointsView(container, { classroom, currentUse
       persistClassroom();
       updateCellAndColumn(checkpointId, studentId); // one <td> + its column's stat boxes — no grid rebuild
     },
+    // 2026-11-29 addition — the quick-action counterpart to Mark
+    // Submitted, for exactly the same cell states. Calls
+    // checkpointService.markAbsent() DIRECTLY, never through
+    // recognitionService.js — absence must never award or reverse a
+    // Completion Star (it never reaches review at all) and never
+    // triggers a Readiness Champion re-evaluation (that badge is only
+    // ever (re)considered at a fresh checkpoint's own creation — see
+    // onSaveCheckpoint's create branch above). No notification fires
+    // either; marking absent is not itself something needing teacher
+    // follow-up the way an Incomplete review is.
+    onQuickMarkAbsent: (checkpointId, studentId) => {
+      const checkpoint = checkpointService.getCheckpointById(currentClassroom, checkpointId);
+      checkpointService.markAbsent(currentClassroom, checkpoint, studentId, { absenceDate: getTodayDateKey(), actingUid: currentUser?.uid });
+      persistClassroom();
+      updateCellAndColumn(checkpointId, studentId);
+    },
     onQuickReview: (checkpointId, studentId, status) => {
       const checkpoint = checkpointService.getCheckpointById(currentClassroom, checkpointId);
       // Routed through recognitionService.js (WORK-0038) — THE real
@@ -388,7 +436,7 @@ export function renderNotebookCheckpointsView(container, { classroom, currentUse
       // un-completing an already-'complete' review — see that
       // function's own header comment), then the review wrapper (THE
       // real Completion Star trigger) — WORK-0038.
-      recognitionService.recordNotebookCheckpointSubmission(currentClassroom, checkpoint, studentId, submission);
+      recognitionService.recordNotebookCheckpointSubmission(currentClassroom, checkpoint, studentId, { ...submission, actingUid: currentUser?.uid });
       recognitionService.recordNotebookCheckpointReview(currentClassroom, checkpoint, studentId, review, currentUser?.uid);
       checkpointService.setTeacherNote(checkpoint, studentId, teacherNote);
       const student = getSortedStudents().find((s) => s.id === studentId);
@@ -1075,6 +1123,7 @@ export function populateCheckpointCell(cell, checkpoint, student, handlers) {
   const record = checkpointService.getRecordForStudent(checkpoint, student.id);
   const meta = getCellMeta(checkpoint, record);
   const isNotSubmitted = !record || record.submissionStatus === 'not_submitted';
+  const isAbsentAwaiting = record && record.submissionStatus === 'absent_awaiting_submission';
   const isAwaitingReview = record && record.submissionStatus === 'submitted' && record.reviewStatus === 'not_reviewed';
   // Checked directly against the record rather than `meta.chipClass`
   // — getCellMeta() now returns the same 'green' chipClass for BOTH
@@ -1135,7 +1184,17 @@ export function populateCheckpointCell(cell, checkpoint, student, handlers) {
   // tap, which always opens the full editor uniformly). Defaults
   // the submission date to today; a teacher needing a different
   // (historical) date uses the row above to open the full editor.
+  //
+  // "Mark Absent" (2026-11-29 addition) sits alongside it, in the same
+  // row, for exactly the cells where it's a genuine common-case action
+  // (a not-yet-submitted student) — never shown once a submission
+  // already exists, matching workRequestService.js's own "Absent
+  // should remain an exceptional action" precedent by keeping it a
+  // small, secondary-looking control, not the row's own primary tap.
   if (isNotSubmitted) {
+    const quickMarkRow = document.createElement('div');
+    quickMarkRow.className = 'notebook-checkpoints__cell-quick-mark-row';
+
     const quickMarkButton = document.createElement('button');
     quickMarkButton.type = 'button';
     quickMarkButton.className = 'notebook-checkpoints__cell-quick-mark';
@@ -1146,7 +1205,48 @@ export function populateCheckpointCell(cell, checkpoint, student, handlers) {
       event.stopPropagation();
       handlers.onQuickMarkSubmitted(checkpoint.id, student.id);
     });
-    actionZone.appendChild(quickMarkButton);
+    quickMarkRow.appendChild(quickMarkButton);
+
+    const quickAbsentButton = document.createElement('button');
+    quickAbsentButton.type = 'button';
+    quickAbsentButton.className = 'notebook-checkpoints__cell-quick-mark-absent';
+    quickAbsentButton.appendChild(createIcon('user-x', { size: 12 }));
+    quickAbsentButton.append('Mark Absent');
+    quickAbsentButton.setAttribute('aria-label', `${student.name} — ${checkpoint.title}: mark absent`);
+    quickAbsentButton.addEventListener('click', (event) => {
+      event.stopPropagation();
+      handlers.onQuickMarkAbsent(checkpoint.id, student.id);
+    });
+    quickMarkRow.appendChild(quickAbsentButton);
+
+    actionZone.appendChild(quickMarkRow);
+  }
+
+  // The resolving action for an already-absent cell — a teacher taps
+  // this the day the student actually hands the checkpoint in,
+  // whichever real calendar day that turns out to be (see
+  // checkpointService.markAbsent()'s own header comment on why there
+  // is no automatic "first day back" detection to drive this
+  // instead). Reuses handlers.onQuickMarkSubmitted unchanged — the
+  // exact same submission path a Not Submitted cell uses, with
+  // identical on-time treatment (isLate() never flags a record that
+  // was ever marked absent — see that function's own comment).
+  // Correcting to Not Submitted instead (the "attended but didn't
+  // submit" outcome) has no quick button of its own, by design — it's
+  // the less common path, reached through the full cell editor like
+  // any other correction.
+  if (isAbsentAwaiting) {
+    const quickResolveButton = document.createElement('button');
+    quickResolveButton.type = 'button';
+    quickResolveButton.className = 'notebook-checkpoints__cell-quick-mark';
+    quickResolveButton.appendChild(createIcon('check', { size: 12 }));
+    quickResolveButton.append('Mark Submitted');
+    quickResolveButton.setAttribute('aria-label', `${student.name} — ${checkpoint.title}: mark submitted`);
+    quickResolveButton.addEventListener('click', (event) => {
+      event.stopPropagation();
+      handlers.onQuickMarkSubmitted(checkpoint.id, student.id);
+    });
+    actionZone.appendChild(quickResolveButton);
   }
 
   // Quick review actions, only once submitted but not yet
@@ -1330,7 +1430,14 @@ export function renderCellEditor(checkpoint, student, handlers, classroom) {
   sheet.appendChild(submissionLabel);
 
   const submissionSelect = document.createElement('select');
-  [['not_submitted', 'Not submitted'], ['submitted', 'Submitted']].forEach(([value, label]) => {
+  [
+    ['not_submitted', 'Not submitted'],
+    ['submitted', 'Submitted'],
+    // 2026-11-29 addition — see models/StudentCheckpointRecord.js's own
+    // header comment for why this is a third, independent status value
+    // rather than a flag on 'not_submitted'.
+    ['absent_awaiting_submission', 'Absent – Awaiting Submission'],
+  ].forEach(([value, label]) => {
     const option = document.createElement('option');
     option.value = value;
     option.textContent = label;
@@ -1344,17 +1451,86 @@ export function renderCellEditor(checkpoint, student, handlers, classroom) {
   submittedDateInput.value = record?.submittedDate || getTodayDateKey();
   sheet.appendChild(submittedDateInput);
 
+  // Shown only alongside the Absent option above — the date the
+  // teacher is recording the absence against (defaults to today,
+  // correctable like every other date on this record).
+  //
+  // "Last day absent," not "Absence date" (2026-11-29 relabel): named
+  // precisely this way because computeRevisedDueDate() treats whatever
+  // date is entered here as the LAST day of the absence, deriving the
+  // revised deadline as the next working day after it — see that
+  // function's own comment, and
+  // tests/services/checkpointRevisedDeadline.test.js's own documented
+  // LIMITATION test, for exactly why entering the FIRST day of a
+  // multi-day absence instead would compute the wrong revised deadline
+  // (still a day the student was genuinely absent). ClassMate has no
+  // attendance feed to verify this independently — the label and
+  // helper text below are the only safeguard against that mistake.
+  const absenceDateLabel = document.createElement('label');
+  absenceDateLabel.className = 'notebook-checkpoints__cell-editor-absence-date-label';
+  absenceDateLabel.textContent = 'Last day absent';
+  const absenceDateInput = document.createElement('input');
+  absenceDateInput.type = 'date';
+  absenceDateInput.value = record?.absenceDate || getTodayDateKey();
+  absenceDateLabel.appendChild(absenceDateInput);
+  sheet.appendChild(absenceDateLabel);
+
+  const absenceDateHelperText = document.createElement('p');
+  absenceDateHelperText.className = 'notebook-checkpoints__cell-editor-absence-date-helper-text';
+  absenceDateHelperText.textContent = 'Enter the last school day the student was absent. The submission deadline moves to the next working day.';
+  sheet.appendChild(absenceDateHelperText);
+
+  // Revised deadline (2026-11-29 — Task 2, functional): a read-only
+  // preview of checkpointService.computeRevisedDueDate() for whatever
+  // absence date is currently selected — recomputed live on every edit
+  // so the teacher sees, before saving, exactly what will be stored as
+  // this student's own individual revised deadline (weekends/holidays
+  // already skipped by schoolCalendarService.getNextWorkingDate()).
+  // Informational only — this sheet has no separate input for it; the
+  // actual value is always derived from the absence date, never
+  // independently editable, so it can never drift out of sync with it.
+  const revisedDeadlineNotice = document.createElement('p');
+  revisedDeadlineNotice.className = 'notebook-checkpoints__cell-editor-revised-deadline-notice';
+  sheet.appendChild(revisedDeadlineNotice);
+
   const lateNotice = document.createElement('p');
   lateNotice.className = 'notebook-checkpoints__cell-editor-late-notice';
   sheet.appendChild(lateNotice);
 
+  function refreshAbsenceDateVisibility() {
+    const showing = submissionSelect.value === 'absent_awaiting_submission';
+    absenceDateLabel.style.display = showing ? '' : 'none';
+    absenceDateHelperText.style.display = showing ? '' : 'none';
+    revisedDeadlineNotice.style.display = showing ? '' : 'none';
+  }
+
+  function refreshRevisedDeadlineNotice() {
+    const revisedDueDate = checkpointService.computeRevisedDueDate(classroom, absenceDateInput.value);
+    revisedDeadlineNotice.textContent = revisedDueDate
+      ? `Revised deadline: ${formatDate(revisedDueDate)} (first working day after this absence)`
+      : '';
+  }
+
+  // Mirrors checkpointService.isLate()'s own absence override exactly —
+  // a record that already carries an `absenceDate` (resolving an open
+  // absence straight to 'submitted' via this editor) is never late,
+  // regardless of how far past the ORIGINAL due date the chosen
+  // submission date falls (see that function's own comment on why).
+  // Only a record that was NEVER absent gets this preview at all.
   function refreshLateNotice() {
-    const wouldBeLate = checkpoint.dueDate && submissionSelect.value === 'submitted' && submittedDateInput.value > checkpoint.dueDate;
+    const wouldBeLate = !record?.absenceDate && checkpoint.dueDate && submissionSelect.value === 'submitted' && submittedDateInput.value > checkpoint.dueDate;
     lateNotice.textContent = wouldBeLate ? `⚠️ Submitted late (due ${formatDate(checkpoint.dueDate)})` : '';
   }
+  refreshAbsenceDateVisibility();
+  refreshRevisedDeadlineNotice();
   refreshLateNotice();
   submittedDateInput.addEventListener('input', refreshLateNotice);
-  submissionSelect.addEventListener('change', refreshLateNotice);
+  absenceDateInput.addEventListener('input', refreshRevisedDeadlineNotice);
+  submissionSelect.addEventListener('change', () => {
+    refreshAbsenceDateVisibility();
+    refreshRevisedDeadlineNotice();
+    refreshLateNotice();
+  });
 
   // --- Review ---
   const reviewLabel = document.createElement('p');
@@ -1524,7 +1700,11 @@ export function renderCellEditor(checkpoint, student, handlers, classroom) {
     handlers.onSaveCell(
       checkpoint.id,
       student.id,
-      { status: submissionSelect.value, submittedDate: submissionSelect.value === 'submitted' ? submittedDateInput.value : null },
+      {
+        status: submissionSelect.value,
+        submittedDate: submissionSelect.value === 'submitted' ? submittedDateInput.value : null,
+        absenceDate: submissionSelect.value === 'absent_awaiting_submission' ? absenceDateInput.value : undefined,
+      },
       { status: reviewSelect.value, reviewedDate: reviewSelect.value === 'not_reviewed' ? null : reviewedDateInput.value },
       noteInput.value.trim()
     );

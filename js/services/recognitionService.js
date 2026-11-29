@@ -362,8 +362,23 @@ export function recordNotebookSubmission(classroom, { subjectId, notebookTypeId,
  * setReview() entirely — so a withdrawal while review was genuinely
  * 'complete' must reverse any active star here, or it would survive for
  * a submission that functionally no longer exists.
+ *
+ * ABSENCE (2026-11-29): `status === 'absent_awaiting_submission'`
+ * routes to checkpointService.markAbsent() instead of setSubmission()
+ * — the only one of the two that also stamps `absenceDate` (required
+ * for isLate()'s own absence override — see that function's own
+ * comment). This is the single call site the full cell editor uses
+ * for every submission-status change (unlike the grid's own quick
+ * "Mark Absent" button, which calls checkpointService.markAbsent()
+ * directly since a not_submitted record can never have an active star
+ * to reverse — see NotebookCheckpointsView.js's own onQuickMarkAbsent
+ * comment) — so correcting a record directly from Submitted+Complete
+ * to Absent (a real, teacher-reachable path through this editor) still
+ * reverses any active Completion Star exactly like withdrawing to
+ * Not Submitted already does, never leaving a star stranded on a
+ * submission that functionally no longer exists.
  */
-export function recordNotebookCheckpointSubmission(classroom, checkpoint, studentId, { status, submittedDate = null }) {
+export function recordNotebookCheckpointSubmission(classroom, checkpoint, studentId, { status, submittedDate = null, absenceDate, actingUid } = {}) {
   const workItemRef = buildNotebookCheckpointWorkItemRef({
     subjectId: checkpoint.subjectId,
     notebookTypeId: checkpoint.notebookTypeId,
@@ -371,7 +386,11 @@ export function recordNotebookCheckpointSubmission(classroom, checkpoint, studen
   });
   const wasComplete = checkpointService.getRecordForStudent(checkpoint, studentId)?.reviewStatus === 'complete';
 
-  checkpointService.setSubmission(checkpoint, studentId, { status, submittedDate });
+  if (status === 'absent_awaiting_submission') {
+    checkpointService.markAbsent(classroom, checkpoint, studentId, { absenceDate, actingUid });
+  } else {
+    checkpointService.setSubmission(checkpoint, studentId, { status, submittedDate, actingUid });
+  }
 
   if (status !== 'submitted' && wasComplete) {
     const found = findStudentById(classroom, studentId);

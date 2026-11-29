@@ -127,20 +127,46 @@ export function rankDescending(entries, valueKey) {
 // Per-notebook metrics (prior-phase functions — unchanged)
 // ---------------------------------------------------------------------
 
+/**
+ * ABSENCE NEUTRALITY (2026-11-29): an 'absent' entry (`entry.submission
+ * === 'absent'`, see config/notebookStatuses.js's own SUBMISSION_STATUSES)
+ * is excluded from this denominator entirely — the same "neither a
+ * success nor a failure" principle Checkpoints' own absence handling
+ * uses (see services/checkpointService.js's own markAbsent() header
+ * comment), applied here to the structurally separate Notebook Tracker
+ * system. A day the student wasn't at school to submit/complete
+ * anything on must not drag down a regularity score the same way a
+ * genuine non-completion would. A genuine non-completion (`completion`
+ * anything other than 'complete', on a day the student WAS marked
+ * present) is unaffected — still counted against the percentage exactly
+ * as before.
+ */
 export function getCompletionPercent(classroom, subjectId, notebookTypeId, studentId) {
-  const history = notebookService.getStudentHistory(classroom, subjectId, notebookTypeId, studentId);
+  const history = notebookService.getStudentHistory(classroom, subjectId, notebookTypeId, studentId).filter((entry) => entry.submission !== 'absent');
   if (history.length === 0) return 0;
 
   const completeCount = history.filter((entry) => entry.completion === 'complete').length;
   return Math.round((completeCount / history.length) * 100);
 }
 
-/** Consecutive "complete" days ending on the most recent entry — breaks on anything else, including a gap in entries. */
+/**
+ * Consecutive "complete" days ending on the most recent entry — breaks
+ * on anything else, including a gap in entries.
+ *
+ * ABSENCE NEUTRALITY (2026-11-29): an 'absent' entry is skipped
+ * entirely — neither extends the streak (not a completion) nor breaks
+ * it (not a genuine non-completion either) — per explicit product
+ * requirement "absence does not break a submission streak... does not
+ * increase a submission streak... is a neutral event." The loop
+ * simply continues past it to the next-older entry, exactly as if that
+ * day had no entry on this notebook at all.
+ */
 export function getCurrentStreak(classroom, subjectId, notebookTypeId, studentId) {
   const history = notebookService.getStudentHistory(classroom, subjectId, notebookTypeId, studentId);
 
   let streak = 0;
   for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i].submission === 'absent') continue;
     if (history[i].completion === 'complete') {
       streak += 1;
     } else {
@@ -150,13 +176,21 @@ export function getCurrentStreak(classroom, subjectId, notebookTypeId, studentId
   return streak;
 }
 
-/** The longest run of consecutive "complete" entries anywhere in this student's history. */
+/**
+ * The longest run of consecutive "complete" entries anywhere in this
+ * student's history. Absence neutrality (2026-11-29): see
+ * getCurrentStreak()'s own comment — an absent entry is skipped,
+ * leaving `current` exactly as it was, rather than resetting it to 0
+ * (which would wrongly treat absence as a genuine non-completion) or
+ * incrementing it (which would wrongly treat absence as a completion).
+ */
 export function getBestStreak(classroom, subjectId, notebookTypeId, studentId) {
   const history = notebookService.getStudentHistory(classroom, subjectId, notebookTypeId, studentId);
 
   let best = 0;
   let current = 0;
   history.forEach((entry) => {
+    if (entry.submission === 'absent') return;
     if (entry.completion === 'complete') {
       current += 1;
       best = Math.max(best, current);
@@ -173,7 +207,7 @@ export function getLastChecked(classroom, subjectId, notebookTypeId, studentId) 
   return history.length > 0 ? history[history.length - 1].dateKey : null;
 }
 
-/** The longest complete-in-a-row run within {start, end} for one notebook — bounded, unlike getBestStreak. */
+/** The longest complete-in-a-row run within {start, end} for one notebook — bounded, unlike getBestStreak. Absence neutrality (2026-11-29): see getBestStreak()'s own comment — identical skip-rather-than-break-or-extend handling, applied within the date-bounded window. */
 function getBestStreakInRangeForNotebook(classroom, subjectId, notebookTypeId, studentId, { start, end }) {
   const history = notebookService
     .getStudentHistory(classroom, subjectId, notebookTypeId, studentId)
@@ -182,6 +216,7 @@ function getBestStreakInRangeForNotebook(classroom, subjectId, notebookTypeId, s
   let best = 0;
   let current = 0;
   history.forEach((entry) => {
+    if (entry.submission === 'absent') return;
     if (entry.completion === 'complete') {
       current += 1;
       best = Math.max(best, current);
@@ -214,7 +249,20 @@ export function getBestActiveStreakAcrossNotebooks(classroom, studentId) {
   return best;
 }
 
-/** Aggregate completion % across every configured notebook, within {start, end} — null if this student has no entries in range at all (excluded from ranking, rather than shown at a misleading 0%). */
+/**
+ * Aggregate completion % across every configured notebook, within
+ * {start, end} — null if this student has no entries in range at all
+ * (excluded from ranking, rather than shown at a misleading 0%).
+ *
+ * Absence neutrality (2026-11-29): see getCompletionPercent()'s own
+ * comment — 'absent' entries are excluded from both totalEntries and
+ * completeEntries, so a student absent for part of the range is judged
+ * only on the days they were actually present to be checked, never
+ * penalized for the absence itself. A student absent for EVERY entry
+ * in range now correctly returns `null` (excluded from ranking) rather
+ * than a misleading 0%, matching this function's own existing "no real
+ * activity in range" convention.
+ */
 export function getOverallNotebookCompletionInRange(classroom, studentId, { start, end }) {
   let totalEntries = 0;
   let completeEntries = 0;
@@ -223,7 +271,8 @@ export function getOverallNotebookCompletionInRange(classroom, studentId, { star
     notebookConfigService.listNotebookTypes(classroom, subject.id).forEach((notebookType) => {
       const history = notebookService
         .getStudentHistory(classroom, subject.id, notebookType.id, studentId)
-        .filter((entry) => isDateKeyInRange(entry.dateKey, { start, end }));
+        .filter((entry) => isDateKeyInRange(entry.dateKey, { start, end }))
+        .filter((entry) => entry.submission !== 'absent');
 
       totalEntries += history.length;
       completeEntries += history.filter((entry) => entry.completion === 'complete').length;

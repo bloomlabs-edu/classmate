@@ -24,7 +24,9 @@
 import { createCheckpoint } from '../models/Checkpoint.js';
 import { createStudentCheckpointRecord } from '../models/StudentCheckpointRecord.js';
 import * as notebookConfigService from './notebookConfigService.js';
-import { getCurrentIsoDate } from '../utils/dateHelpers.js';
+import * as schoolCalendarService from './schoolCalendarService.js';
+import { getCurrentIsoDate, getTodayDateKey, shiftDateKey } from '../utils/dateHelpers.js';
+import { generateId } from '../utils/idGenerator.js';
 
 /**
  * Single source of truth for one structural fact about this data model,
@@ -152,9 +154,11 @@ export function reorderCheckpoints(classroom, subjectId, notebookTypeId, ordered
 
 /**
  * The one existing record for this student on this checkpoint, or
- * null — absence means exactly not_submitted + not_reviewed, per
- * explicit product decision. Never creates a record as a side effect
- * of reading.
+ * null — a MISSING record means exactly not_submitted + not_reviewed,
+ * per explicit product decision (not to be confused with the
+ * 'absent_awaiting_submission' submissionStatus value a real,
+ * present record can hold — see models/StudentCheckpointRecord.js's
+ * own comment). Never creates a record as a side effect of reading.
  */
 export function getRecordForStudent(checkpoint, studentId) {
   return (checkpoint.records || []).find((r) => r.studentId === studentId) || null;
@@ -180,13 +184,62 @@ function findOrCreateRecord(checkpoint, studentId) {
 }
 
 /**
- * Sets this student's own submission — `status` is 'not_submitted' or
- * 'submitted'. Setting 'not_submitted' does NOT delete the record
- * outright (unlike goalCompletionService.js's own delete-to-unset
- * convention) — a record may still carry a genuine teacherNote worth
- * keeping even if a submission is walked back, and only the
- * submission/review fields themselves reset. `submittedDate` is
- * cleared automatically when status is 'not_submitted'.
+ * Appends one audit-trail entry to a StudentCheckpointRecord — the
+ * single place every submission-status transition in this file (via
+ * setSubmission() or markAbsent() below) gets logged, mirroring
+ * services/workRequestService.js's own established
+ * `entry.history.push({status, date})` convention (the only existing
+ * audit-trail precedent in this codebase) rather than inventing a new
+ * one. Only ever called when something is genuinely changing — never
+ * for a no-op re-save of the same status (setSubmission()'s own check)
+ * or the same absenceDate/revisedDueDate (markAbsent()'s own check, see
+ * that function's own comment). Append-only: a later correction adds a
+ * new entry, never edits or removes an earlier one, so a correction can
+ * never silently erase the record of an earlier mistake.
+ *
+ * `previousAbsenceDate`/`previousRevisedDueDate` (2026-11-29 addition)
+ * — the absence-side counterpart to `previousStatus`/`newStatus`,
+ * always read against `record.absenceDate`/`record.revisedDueDate` as
+ * they stand AFTER the caller's own mutation (never re-derived here),
+ * exactly like the existing `revisedDueDate` field below already did.
+ * For a pure status transition that never touches absence fields (every
+ * setSubmission() call), `previousAbsenceDate` equals the record's own
+ * current `absenceDate` — there was no absence-side change to report,
+ * and this entry correctly reflects that rather than fabricating a
+ * `null` that would misrepresent an absence date genuinely still in
+ * effect (see setSubmission()'s own comment on why `absenceDate` is
+ * deliberately never cleared by that function).
+ */
+function appendStatusHistory(checkpoint, record, { previousStatus, newStatus, previousAbsenceDate, previousRevisedDueDate, actingUid }) {
+  if (!record.history) record.history = [];
+  record.history.push({
+    id: generateId(),
+    previousStatus,
+    newStatus,
+    previousAbsenceDate: previousAbsenceDate ?? null,
+    absenceDate: record.absenceDate ?? null,
+    previousRevisedDueDate: previousRevisedDueDate ?? null,
+    changedBy: actingUid ?? null,
+    changedAt: getCurrentIsoDate(),
+    checkpointDueDate: checkpoint.dueDate || null,
+    revisedDueDate: record.revisedDueDate ?? null,
+  });
+}
+
+/**
+ * Sets this student's own submission — `status` is 'not_submitted',
+ * 'submitted', or 'absent_awaiting_submission' (see markAbsent() below
+ * for the dedicated, preferred entry point for that third status;
+ * this function accepts it too so the cell editor's single Submission
+ * dropdown — which lets a teacher pick any of the three values
+ * directly, per "allow the teacher to correct the status" — can keep
+ * calling one function for all three). Setting anything other than
+ * 'submitted' does NOT delete the record outright (unlike
+ * goalCompletionService.js's own delete-to-unset convention) — a
+ * record may still carry a genuine teacherNote worth keeping even if
+ * a submission is walked back, and only the submission/review fields
+ * themselves reset. `submittedDate` is cleared automatically unless
+ * status is 'submitted'.
  *
  * Also resets reviewStatus/reviewedDate back to 'not_reviewed'/null
  * in that same case — not optional cleanup. Without this, correcting
@@ -195,6 +248,15 @@ function findOrCreateRecord(checkpoint, studentId) {
  * disallowed state (not_submitted + reviewed) via a different path
  * than setReview()'s own direct check guards against. The constraint
  * must hold regardless of which function reaches it.
+ *
+ * `absenceDate` is deliberately left untouched here (never cleared)
+ * when moving AWAY from 'absent_awaiting_submission' — per explicit
+ * product decision, once a student was genuinely absent for this
+ * checkpoint, that fact (and its isLate() consequence — see that
+ * function's own comment) stays true forever, even if the status is
+ * later corrected to 'not_submitted' because the student returned and
+ * still didn't submit. Only markAbsent() (below) ever sets
+ * `absenceDate`.
  *
  * This function itself has no concept of badges at all. Under the
  * permanent, per-inspection Readiness Champion redesign (2026-11-07,
@@ -206,8 +268,11 @@ function findOrCreateRecord(checkpoint, studentId) {
  * onSaveCheckpoint create branch). This function's own caller has
  * nothing further to do here for that badge type.
  */
-export function setSubmission(checkpoint, studentId, { status, submittedDate = null }) {
+export function setSubmission(checkpoint, studentId, { status, submittedDate = null, actingUid } = {}) {
   const record = findOrCreateRecord(checkpoint, studentId);
+  const previousStatus = record.submissionStatus;
+  const previousAbsenceDate = record.absenceDate;
+  const previousRevisedDueDate = record.revisedDueDate;
   record.submissionStatus = status;
   if (status === 'submitted') {
     record.submittedDate = submittedDate;
@@ -216,7 +281,154 @@ export function setSubmission(checkpoint, studentId, { status, submittedDate = n
     record.reviewStatus = 'not_reviewed';
     record.reviewedDate = null;
   }
+  if (previousStatus !== status) {
+    appendStatusHistory(checkpoint, record, { previousStatus, newStatus: status, previousAbsenceDate, previousRevisedDueDate, actingUid });
+  }
   record.updatedAt = getCurrentIsoDate();
+}
+
+/**
+ * The revised, individual deadline for a student marked absent on
+ * `absenceDate` — "the first working day on/after the day right after
+ * the recorded absence," reusing schoolCalendarService.getNextWorkingDate()
+ * so weekends and holidays are skipped exactly the same way the rest of
+ * the app already resolves "the next real school day" (Dashboard
+ * scheduling, Timetable views). NOT a per-student attendance lookup —
+ * ClassMate has no daily per-student attendance feed (confirmed by
+ * direct code audit — see markAbsent()'s own comment) — this answers
+ * only "assuming the student returns at the first opportunity, which
+ * calendar date is that," the same assumption the teacher is already
+ * making by choosing `absenceDate` in the first place.
+ *
+ * Returns `null` for a missing `classroom` or `absenceDate` (this file's
+ * own established "never crash on missing optional context" convention
+ * — a caller that doesn't yet have a real classroom in scope gets a
+ * safe `null`, never a thrown error), and in the practical-impossible
+ * case getNextWorkingDate() itself returns null (no working day at all
+ * within its own 120-day horizon) — never fabricated, matching this
+ * file's own "never guess" convention (see isLate()'s own comment on
+ * the same principle for `dueDate`).
+ */
+export function computeRevisedDueDate(classroom, absenceDate) {
+  if (!classroom || !absenceDate) return null;
+  return schoolCalendarService.getNextWorkingDate(classroom, shiftDateKey(absenceDate, 1));
+}
+
+/**
+ * The dedicated entry point for marking a student absent for this
+ * checkpoint — "an exceptional, secondary action" (mirroring
+ * services/workRequestService.js's own markAbsent(), the only
+ * existing precedent for this exact teacher action in this codebase),
+ * never part of the primary Mark Submitted workflow.
+ *
+ * NO AUTOMATIC ATTENDANCE INTEGRATION: ClassMate has no general
+ * per-student daily attendance feed (confirmed by direct code audit —
+ * schoolCalendarService.js only resolves classroom-wide working-day
+ * status; the only per-student Present/Absent tracking that exists at
+ * all, services/programmeSessionService.js, is scoped to a Learning
+ * Programme's own sessions, structurally unrelated to a Notebook
+ * Checkpoint). Rather than inventing a new, duplicate attendance
+ * system (explicitly out of scope) or quietly pretending to read one
+ * that doesn't exist, this function covers however many days the
+ * absence actually lasts with ONE teacher action: marking absent
+ * leaves the obligation open (submissionStatus stays
+ * 'absent_awaiting_submission') until a teacher takes one of two
+ * further, explicit actions: calling setSubmission() with 'submitted'
+ * (the student came back and handed it in) or with 'not_submitted'
+ * (the student came back and still hasn't submitted — the one
+ * teacher-driven equivalent of "attended but didn't submit," since no
+ * automatic attendance signal exists to detect that transition on its
+ * own). No DAILY re-marking is ever required — see
+ * isRevisedDeadlinePassed()'s own comment for how an open, aging
+ * absence stays visibly actionable without one.
+ *
+ * `revisedDueDate` (2026-11-29 — made functional): computed fresh via
+ * computeRevisedDueDate() every time this is called, including a
+ * SECOND markAbsent() call on an already-absent record (the teacher
+ * confirming "still absent" after checking in again) — each call moves
+ * it forward from whatever `absenceDate` is passed THIS time, which is
+ * exactly "if the student is absent again, the deadline must continue
+ * moving forward," without any daily polling. isLate() (below) does NOT
+ * compare against this on an eventual late-looking submission — see
+ * that function's own comment for why "record the submission normally"
+ * on return means absence continues to suppress lateness entirely, by
+ * explicit product decision. `revisedDueDate` is instead the
+ * EXPLICIT, ENFORCEABLE signal for the obligation while it is STILL
+ * open — see isRevisedDeadlinePassed().
+ *
+ * AUDIT TRAIL ON RE-MARKING (2026-12-02 correction): a second
+ * markAbsent() call that keeps `submissionStatus` at
+ * 'absent_awaiting_submission' but changes `absenceDate` (and therefore
+ * `revisedDueDate`) is just as real a correction as a status transition
+ * — a teacher moving the known last-absent-day forward (or correcting
+ * it) changes what this student's own obligation actually requires, and
+ * must be just as auditable. This is checked as its own, separate
+ * condition from the status-transition check below (never folded into
+ * it), so EITHER a status change OR an absence-date change appends an
+ * entry — but an IDENTICAL re-save (same status, same absenceDate,
+ * hence the same recomputed revisedDueDate) appends nothing, exactly
+ * mirroring setSubmission()'s own "never for a no-op re-save" rule
+ * (see appendStatusHistory()'s own comment). `revisedDueDateChanged` is
+ * checked too, not just `absenceDateChanged`, for the one case where
+ * they could genuinely diverge without the other changing: the
+ * classroom's own calendar (a holiday added/removed) changing between
+ * two markAbsent() calls that happen to repeat the same absenceDate.
+ *
+ * Resets submittedDate/reviewStatus/reviewedDate exactly like
+ * setSubmission()'s own non-'submitted' branch (a student can't be
+ * simultaneously absent and mid-review) — this function does not call
+ * setSubmission() internally only because it also needs to set
+ * `absenceDate`, which that function deliberately never touches (see
+ * that function's own comment).
+ */
+export function markAbsent(classroom, checkpoint, studentId, { absenceDate, actingUid } = {}) {
+  const record = findOrCreateRecord(checkpoint, studentId);
+  const previousStatus = record.submissionStatus;
+  const previousAbsenceDate = record.absenceDate;
+  const previousRevisedDueDate = record.revisedDueDate;
+
+  record.submissionStatus = 'absent_awaiting_submission';
+  record.absenceDate = absenceDate || getCurrentIsoDate();
+  record.revisedDueDate = computeRevisedDueDate(classroom, record.absenceDate);
+  record.submittedDate = null;
+  record.reviewStatus = 'not_reviewed';
+  record.reviewedDate = null;
+
+  const statusChanged = previousStatus !== 'absent_awaiting_submission';
+  const absenceDateChanged = previousAbsenceDate !== record.absenceDate;
+  const revisedDueDateChanged = previousRevisedDueDate !== record.revisedDueDate;
+  if (statusChanged || absenceDateChanged || revisedDueDateChanged) {
+    appendStatusHistory(checkpoint, record, {
+      previousStatus,
+      newStatus: 'absent_awaiting_submission',
+      previousAbsenceDate,
+      previousRevisedDueDate,
+      actingUid,
+    });
+  }
+  record.updatedAt = getCurrentIsoDate();
+  return record;
+}
+
+/**
+ * Whether an absence's own revised deadline has already passed while
+ * the obligation is STILL open (`submissionStatus` still
+ * 'absent_awaiting_submission') — `false` once resolved either way
+ * (`submitted` or `not_submitted`), since at that point there is
+ * nothing left to flag as overdue. This is the "explicit and
+ * enforceable" half of the revised-deadline requirement: rather than
+ * leaving an open absence silently unflagged indefinitely, a teacher
+ * can see exactly when one has aged past its own revised deadline
+ * without that fact ever retroactively penalizing the eventual
+ * submission (see isLate()'s own comment on why that stays separate).
+ * `false`, never thrown, if `revisedDueDate` couldn't be resolved at
+ * all (see computeRevisedDueDate()'s own comment on its one `null`
+ * case) — absence of a date is never treated as "overdue."
+ */
+export function isRevisedDeadlinePassed(record, { today = getTodayDateKey() } = {}) {
+  if (!record || record.submissionStatus !== 'absent_awaiting_submission') return false;
+  if (!record.revisedDueDate) return false;
+  return today > record.revisedDueDate;
 }
 
 /**
@@ -262,36 +474,72 @@ export function setTeacherNote(checkpoint, studentId, note) {
  * dressing — it is the entire point of this guard, per explicit
  * product decision: "a submission cannot be classified as late if
  * there is no due date").
+ *
+ * ABSENCE GUARD (2026-11-29, reconfirmed unchanged by the revised-
+ * deadline feature below): a record that was ever marked absent
+ * (`record.absenceDate` set — see markAbsent()'s own header comment)
+ * is NEVER late, unconditionally, regardless of how far past
+ * `checkpoint.dueDate` its eventual `submittedDate` falls. This is the
+ * concrete mechanism behind "absence postpones a student's submission
+ * obligation; it never cancels it" and the spec's own explicit
+ * instruction that an on-return submission is "recorded... normally" —
+ * never "recorded as late." Deliberately NOT compared against
+ * `record.revisedDueDate` either, even though that field is now a
+ * real, computed date (see computeRevisedDueDate()) — `revisedDueDate`
+ * is this feature's EXPLICIT/ENFORCEABLE signal for the obligation
+ * while it is still OPEN (see isRevisedDeadlinePassed()), not a second,
+ * stricter due date applied retroactively once the student actually
+ * submits. A multi-day absence resolved well after its own revised
+ * deadline (the obligation sitting open and visibly overdue in the
+ * meantime, per isRevisedDeadlinePassed()) still must not be
+ * reclassified as late the moment it's finally resolved — that would
+ * silently reintroduce the exact daily-tracking burden this feature
+ * was built to remove, penalizing exactly the multi-day-absence case
+ * the feature exists for. This check must come before the dueDate
+ * comparison below, not after — it is a full override, not an
+ * adjustment to it.
  */
 export function isLate(checkpoint, record) {
   if (!record || !record.submittedDate) return false;
+  if (record.absenceDate) return false;
   if (!checkpoint.dueDate) return false;
   return record.submittedDate > checkpoint.dueDate;
 }
 
 /**
  * Classroom-wide summary counts for one checkpoint — reads
- * `records` directly for the four original counts. `roster`
+ * `records` directly for the five original/current counts. `roster`
  * (optional, defaults to null) — when provided, also derives
- * notSubmittedCount (roster size minus submittedCount — genuinely
- * requires the full roster, since a student with no record at all
- * is, by sparse-record design, indistinguishable from one on this
- * function's own records array alone) and needsReviewCount
- * (submitted but not yet reviewed). Existing callers passing only
- * `checkpoint` get the exact same four fields as before, unchanged —
- * this extension is fully backward compatible, not a breaking change
- * to an already-tested function.
+ * notSubmittedCount (roster size minus submittedCount minus
+ * absentCount — genuinely requires the full roster, since a student
+ * with no record at all is, by sparse-record design, indistinguishable
+ * from one on this function's own records array alone) and
+ * needsReviewCount (submitted but not yet reviewed). Existing callers
+ * passing only `checkpoint` get the same fields as before plus
+ * `absentCount`, unchanged otherwise — this extension is fully
+ * backward compatible, not a breaking change to an already-tested
+ * function.
+ *
+ * `absentCount` (2026-11-29) is deliberately excluded from
+ * `notSubmittedCount` — mirroring services/workRequestService.js's own
+ * getStudentSummary(), which excludes its own 'absent' status from all
+ * four lifecycle counts with the identical reasoning: "it isn't a
+ * stage of the ordinary lifecycle, and folding it into any one of
+ * these would misrepresent it." A student awaiting submission after an
+ * absence must never inflate the Not Submitted count a teacher reads
+ * as "students who failed to submit."
  */
 export function getCheckpointSummary(checkpoint, roster = null) {
   const records = checkpoint.records || [];
   const summary = {
     submittedCount: records.filter((r) => r.submissionStatus === 'submitted').length,
+    absentCount: records.filter((r) => r.submissionStatus === 'absent_awaiting_submission').length,
     completeCount: records.filter((r) => r.reviewStatus === 'complete').length,
     incompleteCount: records.filter((r) => r.reviewStatus === 'incomplete').length,
     lateCount: records.filter((r) => isLate(checkpoint, r)).length,
   };
   if (roster) {
-    summary.notSubmittedCount = roster.length - summary.submittedCount;
+    summary.notSubmittedCount = roster.length - summary.submittedCount - summary.absentCount;
     summary.needsReviewCount = records.filter((r) => r.submissionStatus === 'submitted' && r.reviewStatus === 'not_reviewed').length;
   }
   return summary;
