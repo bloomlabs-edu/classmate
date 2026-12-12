@@ -55,6 +55,7 @@ import { handleGetClassroomRosterForLearnerRequest } from './src/getClassroomRos
 import { handleActivateLearnerConnectionRequest } from './src/activateLearnerConnectionEndpoint.js';
 import { handleGetStandingsForLearnerRequest } from './src/getStandingsForLearnerEndpoint.js';
 import { handleGetStudentTimelineForLearnerRequest } from './src/getStudentTimelineForLearnerEndpoint.js';
+import { handleGetRecognitionForLearnerRequest } from './src/getRecognitionForLearnerEndpoint.js';
 
 if (getApps().length === 0) {
   initializeApp();
@@ -376,6 +377,32 @@ export const getStudentTimelineForLearner = onRequest({ cors: false, invoker: 'p
   if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'method_not_allowed' });
 
   const { httpStatus, body } = await handleGetStudentTimelineForLearnerRequest({
+    authorizationHeader: req.get('Authorization'),
+    body: await readJsonBody(req),
+    deps: { adminDb: getFirestore() },
+  });
+  res.status(httpStatus).json(body);
+});
+
+// -----------------------------------------------------------------------
+// Recognition Wall for Learner — WORK-0046 Recognition Wall slice (see
+// docs/architecture/GET_RECOGNITION_WALL_ENDPOINT.md). Same trust
+// boundary as getStandingsForLearner/getStudentTimelineForLearner above:
+// `invoker: 'public'` because the real security gate is the Learning
+// Hub ID token + ownership check inside
+// handleGetRecognitionForLearnerRequest, not IAM allowlisting. No CORS
+// handling — server-to-server call from Learning Hub's own backend,
+// never a browser directly.
+//
+// `Cache-Control: private, no-store` on every response — recomputed
+// fresh on every call (Recognition Wall has no persisted record to
+// cache against), and can contain a real learner's own standing.
+// -----------------------------------------------------------------------
+export const getRecognitionForLearner = onRequest({ cors: false, invoker: 'public' }, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'method_not_allowed' });
+
+  const { httpStatus, body } = await handleGetRecognitionForLearnerRequest({
     authorizationHeader: req.get('Authorization'),
     body: await readJsonBody(req),
     deps: { adminDb: getFirestore() },
