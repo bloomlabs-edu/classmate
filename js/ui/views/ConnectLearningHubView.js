@@ -71,6 +71,7 @@
 import {
   listRelationshipsForClassroom,
   rejectRelationship,
+  revokeRelationship,
 } from '../../repositories/firestoreLearnerConnectionRepository.js';
 import { activateLearnerConnection } from '../../services/learnerConnectionActivationService.js';
 import { getIdToken } from '../../services/authService.js';
@@ -105,6 +106,13 @@ export function renderConnectLearningHubView(container, { classroom, currentUser
   let actionError = null;
   let isSubmittingAction = false;
   let notifiedPendingThisSession = false;
+  // Per-row, not global like isSubmittingAction above: "Recently
+  // decided" can show several ACTIVE rows at once (unlike Pending,
+  // where expandedRelationshipId already guarantees only one row is
+  // ever actionable), so disabling every Revoke button in the list for
+  // one row's in-flight request would be real, needless UX friction a
+  // single boolean would otherwise impose.
+  let revokingRelationshipId = null;
 
   const allRosterStudents = classroom.teams.flatMap((team) => team.students.map((student) => ({ student, team })));
 
@@ -119,6 +127,7 @@ export function renderConnectLearningHubView(container, { classroom, currentUser
         selectedStudentId,
         actionError,
         isSubmittingAction,
+        revokingRelationshipId,
         allRosterStudents,
       },
       {
@@ -194,6 +203,39 @@ export function renderConnectLearningHubView(container, { classroom, currentUser
             actionError = GENERIC_ACTION_ERROR;
           }
           isSubmittingAction = false;
+          rerender();
+        },
+        // Revokes an ACTIVE relationship — the one client-side mutation
+        // firestore.rules permits on this collection beyond PENDING ->
+        // REJECTED (see that rule's own comment: every other transition
+        // is Admin-SDK-only, by construction, not merely by
+        // convention). A plain Firestore update is genuinely sufficient
+        // authorization here, unlike activation above: the rule itself
+        // already requires isTeacherOfRelationshipClassroom() AND that
+        // revokedByUid == request.auth.uid AND that the only fields
+        // changing are status/revokedAt/revokedByUid AND that the
+        // starting status is exactly 'ACTIVE' — there is no weaker,
+        // client-trusted check this function could add on top that the
+        // rule doesn't already enforce more strongly.
+        onRevoke: async (relationship) => {
+          const confirmed = window.confirm(
+            "Revoke this learner's connection? They will stop seeing this classroom's data in Learning Hub immediately, and will need to submit a brand-new connection request to reconnect — this can't be undone."
+          );
+          if (!confirmed) return;
+          const relationshipId = buildRelationshipId(relationship.learnerProfileId, relationship.classroomId);
+          if (revokingRelationshipId) return; // a different row's revoke is already in flight; this one waits for its own click, not a global lock
+          revokingRelationshipId = relationshipId;
+          actionError = null;
+          rerender();
+          try {
+            await revokeRelationship(relationshipId, currentUser?.uid);
+            showToast('Connection revoked.');
+            await refetchRelationships();
+          } catch (error) {
+            console.error('[ConnectLearningHubView] Failed to revoke this connection:', error);
+            actionError = GENERIC_ACTION_ERROR;
+          }
+          revokingRelationshipId = null;
           rerender();
         },
       }
@@ -426,7 +468,7 @@ function renderQueueSection(state, handlers) {
 
     const list = document.createElement('div');
     list.className = 'connect-learning-hub__list';
-    decided.forEach((relationship) => list.appendChild(renderDecidedRow(relationship)));
+    decided.forEach((relationship) => list.appendChild(renderDecidedRow(relationship, state, handlers)));
     details.appendChild(list);
     section.appendChild(details);
   }
@@ -441,8 +483,15 @@ function statusBadge(status) {
   return badge;
 }
 
-/** A simple, non-interactive row — "Recently decided" is informational only, no further action possible on an ACTIVE/REJECTED/REVOKED relationship from this screen. */
-function renderDecidedRow(relationship) {
+/**
+ * REJECTED and REVOKED rows stay exactly as before — genuinely
+ * terminal states (firestore.rules has no update branch starting from
+ * either one), so no action could ever succeed against them and none
+ * is offered. ACTIVE rows now additionally surface a Revoke action —
+ * the one real, correctly-terminal transition this collection's own
+ * rules still permit from here.
+ */
+function renderDecidedRow(relationship, state, handlers) {
   const row = document.createElement('div');
   row.className = 'connect-learning-hub__row';
 
@@ -463,6 +512,32 @@ function renderDecidedRow(relationship) {
 
   main.appendChild(statusBadge(relationship.status));
   row.appendChild(main);
+
+  if (relationship.status === 'ACTIVE') {
+    const relationshipId = buildRelationshipId(relationship.learnerProfileId, relationship.classroomId);
+    const isRevokingThisRow = state.revokingRelationshipId === relationshipId;
+
+    const actions = document.createElement('div');
+    actions.className = 'connect-learning-hub__row-actions';
+
+    const revokeButton = document.createElement('button');
+    revokeButton.type = 'button';
+    revokeButton.className = 'btn btn--text btn--danger-text';
+    revokeButton.textContent = isRevokingThisRow ? 'Revoking…' : 'Revoke';
+    // Disabled while THIS row's own revoke is in flight, or while any
+    // other row's revoke is — matches onRevoke()'s own single-in-flight
+    // guard exactly, so the button's disabled state is never a lie
+    // about whether clicking it would actually do anything.
+    revokeButton.disabled = Boolean(state.revokingRelationshipId);
+    revokeButton.addEventListener('click', (event) => {
+      event.stopPropagation();
+      handlers.onRevoke(relationship);
+    });
+    actions.appendChild(revokeButton);
+
+    row.appendChild(actions);
+  }
+
   return row;
 }
 
