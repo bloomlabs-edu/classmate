@@ -59,6 +59,7 @@ import { handleGetStudentTimelineForLearnerRequest } from './src/getStudentTimel
 import { handleGetRecognitionForLearnerRequest } from './src/getRecognitionForLearnerEndpoint.js';
 import { handleGetAchievementEngineForLearnerRequest } from './src/getAchievementEngineForLearnerEndpoint.js';
 import { handleGetAssignmentsForLearnerRequest } from './src/getAssignmentsForLearnerEndpoint.js';
+import { handleGetStudentProfileForLearnerRequest } from './src/getStudentProfileForLearnerEndpoint.js';
 
 if (getApps().length === 0) {
   initializeApp();
@@ -478,6 +479,27 @@ export const getAssignmentsForLearner = onRequest({ cors: false, invoker: 'publi
   if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'method_not_allowed' });
 
   const { httpStatus, body } = await handleGetAssignmentsForLearnerRequest({
+    authorizationHeader: req.get('Authorization'),
+    body: await readJsonBody(req),
+    deps: { adminDb: getFirestore() },
+  });
+  res.status(httpStatus).json(body);
+});
+
+// -----------------------------------------------------------------------
+// getStudentProfileForLearner — a signed-in learner's own real ClassMate
+// Student Profile (bucket, 6-stat summary, weekly points graph,
+// Achievement Engine badges, Notebooks, Assignments, Recent Recognition),
+// aggregating the already-built per-feature projections rather than
+// recomputing anything. See src/getStudentProfileForLearnerEndpoint.js's
+// own header comment for the full reasoning. Same trust/CORS/caching
+// posture as every endpoint above.
+// -----------------------------------------------------------------------
+export const getStudentProfileForLearner = onRequest({ cors: false, invoker: 'public' }, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'method_not_allowed' });
+
+  const { httpStatus, body } = await handleGetStudentProfileForLearnerRequest({
     authorizationHeader: req.get('Authorization'),
     body: await readJsonBody(req),
     deps: { adminDb: getFirestore() },
