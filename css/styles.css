@@ -16913,6 +16913,45 @@ button.recognition-bento__hero-winner-name {
 .notebook-checkpoints__cell-quick-mark:hover {
   background: rgba(46, 158, 91, 0.12);
 }
+/* 2026-11-29 addition — wraps Mark Submitted + Mark Absent side by
+   side for a Not Submitted cell, so adding the second action doesn't
+   grow the cell's own height (per "maintain the existing... compact
+   layout"). Only applies width:auto/flex:1 when nested in this row —
+   .notebook-checkpoints__cell-quick-mark's own standalone width:100%
+   (the Absent-cell's own quick-resolve button, rendered alone, outside
+   this row) is unaffected. */
+.notebook-checkpoints__cell-quick-mark-row {
+  display: flex;
+  gap: 0.3rem;
+}
+.notebook-checkpoints__cell-quick-mark-row .notebook-checkpoints__cell-quick-mark,
+.notebook-checkpoints__cell-quick-mark-row .notebook-checkpoints__cell-quick-mark-absent {
+  width: auto;
+  flex: 1;
+}
+/* Gray family — matches .notebook-checkpoints__status-icon--gray's own
+   #78909c hue (the color the cell itself shows once Mark Absent
+   lands), darker here (#52636b) for text-on-white contrast, same
+   convention as the existing orange quick-review button. */
+.notebook-checkpoints__cell-quick-mark-absent {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  height: 28px;
+  border: 1px solid rgba(120, 144, 156, 0.45);
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 0 0.4rem;
+  cursor: pointer;
+  background: var(--color-surface, #fff);
+  color: #52636b;
+  white-space: nowrap;
+}
+.notebook-checkpoints__cell-quick-mark-absent:hover {
+  background: rgba(120, 144, 156, 0.15);
+}
 .notebook-checkpoints__cell-quick-review {
   display: flex;
   gap: 0.25rem;
@@ -17340,6 +17379,26 @@ button.recognition-bento__hero-winner-name {
   font-weight: 600;
   min-height: 1em;
   margin: 0.2rem 0;
+}
+/* 2026-11-29 addition — Task 2, functional revised deadline. Informational,
+   not a warning (unlike the late notice above), so it uses the same
+   neutral #52636b tone as .notebook-checkpoints__cell-quick-mark-absent
+   rather than the orange warning color. */
+.notebook-checkpoints__cell-editor-revised-deadline-notice {
+  color: #52636b;
+  font-size: 0.82rem;
+  font-weight: 500;
+  min-height: 1em;
+  margin: 0.2rem 0;
+}
+/* 2026-11-29 addition — "Last day absent" relabel. Matches the
+   established .settings-add-row__helper-text convention (same
+   font-size/color/margin shape) for a plain explanatory hint under a
+   field, never a warning. */
+.notebook-checkpoints__cell-editor-absence-date-helper-text {
+  font-size: 0.75rem;
+  color: var(--color-muted);
+  margin: 0.2rem 0 0.4rem;
 }
 .notebook-checkpoints__cell-editor-actions {
   display: flex;
@@ -18759,6 +18818,12 @@ button.recognition-bento__hero-winner-name {
 .student-notebook-tabs__legend-dot--red { background: #c62828; }
 .student-notebook-tabs__legend-dot--purple { background: #6448b8; }
 .student-notebook-tabs__legend-dot--orange { background: #b8630f; }
+/* 2026-11-29 addition — Absent – Awaiting Submission (see
+   .notebook-checkpoints__status-icon--gray's own #78909c hue on the
+   teacher-side grid; this dot uses the same darker-for-contrast
+   #5c7480 the sibling .student-notebook-tabs__row-status--gray /
+   .student-notebooks__checkpoint-row-status--gray rules already use). */
+.student-notebook-tabs__legend-dot--gray { background: #5c7480; }
 .student-notebook-tabs__table {
   display: flex;
   flex-direction: column;

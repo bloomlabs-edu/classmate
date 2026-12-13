@@ -197,6 +197,10 @@ function renderCheckpointPanel(panel, notebook) {
     { label: 'Complete', chipClass: 'green' },
     { label: 'Incomplete', chipClass: 'orange' },
     { label: 'Not submitted', chipClass: 'purple' },
+    // 2026-11-29 addition — matches getCellMeta()'s own 'gray' chip for
+    // 'absent_awaiting_submission', reused unmodified (see this
+    // function's own header comment).
+    { label: 'Absent', chipClass: 'gray' },
   ].forEach(({ label, chipClass }) => {
     const item = document.createElement('span');
     item.className = 'student-notebook-tabs__legend-item';

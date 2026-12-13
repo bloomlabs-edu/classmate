@@ -210,6 +210,18 @@ export function computeHistoricalCompletenessForNotebook(classroom, subjectId, n
 
   const results = required.map((checkpoint) => {
     const record = checkpointService.getRecordForStudent(checkpoint, studentId);
+    // 2026-11-29 correction — checked before the not_submitted branch
+    // below so a student absent for this checkpoint is never
+    // misclassified as having failed to submit it (see this file's own
+    // header comment, rule 4/5, and models/StudentCheckpointRecord.js's
+    // own comment on why 'absent_awaiting_submission' is a third,
+    // independent status). 'pending_absence' is deliberately its own
+    // status, never folded into 'not_submitted' — it still blocks
+    // isHistoricallyComplete below (the obligation genuinely isn't
+    // resolved yet), but is excluded from notCountingCount so an honest
+    // caller can tell "absence, still open" apart from "actually never
+    // submitted" or "returned."
+    if (record?.submissionStatus === 'absent_awaiting_submission') return { checkpointId: checkpoint.id, status: 'pending_absence' };
     if (!record || record.submissionStatus !== 'submitted') return { checkpointId: checkpoint.id, status: 'not_submitted' };
     if (record.reviewStatus === 'incomplete') return { checkpointId: checkpoint.id, status: 'returned_or_rejected' };
     const hasDueDate = !!checkpoint.dueDate;
@@ -219,13 +231,18 @@ export function computeHistoricalCompletenessForNotebook(classroom, subjectId, n
 
   const totalRequired = required.length;
   const notCountingCount = results.filter((r) => r.status === 'not_submitted' || r.status === 'returned_or_rejected').length;
+  const pendingAbsenceCount = results.filter((r) => r.status === 'pending_absence').length;
   const onTimeCount = results.filter((r) => r.status === 'counts_on_time').length;
   const lateCount = results.filter((r) => r.status === 'counts_late').length;
   const insufficientEvidenceCount = insufficientEvidence.length;
 
   const hasInsufficientEvidence = insufficientEvidenceCount > 0;
   const meetsMinimumCheckpoints = totalRequired >= MINIMUM_REQUIRED_CHECKPOINTS;
-  const isHistoricallyComplete = meetsMinimumCheckpoints && notCountingCount === 0 && !hasInsufficientEvidence;
+  // A pending absence blocks completeness exactly like notCountingCount
+  // does (the notebook genuinely isn't finished yet) but is tracked
+  // separately so isHistoricallyComplete's own reason is never reported
+  // as a submission failure — see pendingAbsenceCount's own comment above.
+  const isHistoricallyComplete = meetsMinimumCheckpoints && notCountingCount === 0 && pendingAbsenceCount === 0 && !hasInsufficientEvidence;
 
   return {
     subjectId,
@@ -233,6 +250,7 @@ export function computeHistoricalCompletenessForNotebook(classroom, subjectId, n
     studentId,
     totalRequired,
     notCountingCount,
+    pendingAbsenceCount,
     onTimeCount,
     lateCount,
     excludedPostCutoffCount: excludedPostCutoff.length,
@@ -329,6 +347,7 @@ export function auditFoundingRecognitionEligibility(
 ) {
   const eligible = [];
   const incomplete = [];
+  const pendingAbsence = [];
   const belowMinimumCheckpoints = [];
   const insufficientEvidence = [];
   const alreadyRecognized = [];
@@ -355,6 +374,15 @@ export function auditFoundingRecognitionEligibility(
           incomplete.push(entry);
           continue;
         }
+        // Checked separately from notCountingCount above — a pending
+        // absence is not a submission failure (never reported alongside
+        // genuine not-submitted/returned entries), but still genuinely
+        // blocks completeness until resolved, so it still must not fall
+        // through to `eligible` below.
+        if (completeness.pendingAbsenceCount > 0) {
+          pendingAbsence.push(entry);
+          continue;
+        }
 
         // isHistoricallyComplete is necessarily true past this point.
         const workItemRef = buildFoundingRecognitionWorkItemRef({ subjectId, notebookTypeId });
@@ -374,6 +402,7 @@ export function auditFoundingRecognitionEligibility(
     isLikelyTestOrSandboxClassroom: isLikelyTestOrSandboxClassroom(classroom),
     eligible,
     incomplete,
+    pendingAbsence,
     belowMinimumCheckpoints,
     insufficientEvidence,
     alreadyRecognized,
