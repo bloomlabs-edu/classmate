@@ -93,7 +93,12 @@ test.before(async () => {
           if (behavior === 'reject') return Promise.reject(new Error('simulated failure'));
           if (behavior === 'pending') {
             return new Promise((resolve, reject) => {
-              window.__testHooks.pendingRevoke = {
+              // Keyed by relationshipId, not a single shared slot --
+              // two different relationships revoking at the same time
+              // must each get their own independently resolvable
+              // promise, exactly like two real, separate Firestore
+              // writes in flight at once would.
+              window.__testHooks.pendingRevokes[relationshipId] = {
                 resolve: () => { applyRevoke(relationshipId, teacherUid); resolve(); },
                 reject,
               };
@@ -148,7 +153,7 @@ async function withConnectHubView(run, { relationships, revokeBehavior = 'resolv
         listCalls: [],
         confirmMessages: [],
         confirmReturn,
-        pendingRevoke: null,
+        pendingRevokes: {},
       };
       window.confirm = (message) => {
         window.__testHooks.confirmMessages.push(message);
@@ -275,7 +280,7 @@ test('duplicate submission prevention: a second click while the first revoke is 
       button.click(); // fired on the same (now stale/detached) element -- exercises onRevoke()'s own in-flight guard, not a second real click
       const afterClicksCallCount = window.__testHooks.revokeCalls.length;
 
-      window.__testHooks.pendingRevoke.resolve();
+      Object.values(window.__testHooks.pendingRevokes)[0].resolve();
       await new Promise((resolve) => setTimeout(resolve, 0));
 
       const row = container.querySelector('.connect-learning-hub__row');
@@ -317,4 +322,107 @@ test('generic error handling: a rejected revoke shows the generic action error, 
   assert.equal(result.buttonDisabled, false, 'revoke must be retryable after a failure');
   assert.equal(result.actionErrorText, 'Something went wrong. Try again.');
   assert.equal(result.toastCount, 0, 'no success toast on failure');
+});
+
+test('per-relationship in-flight isolation: two ACTIVE rows revoke completely independently -- one row in flight never disables the other, each keeps its own duplicate-submission guard, and the two resolve on their own separate timelines', async () => {
+  const result = await withConnectHubView(
+    `(async ({ container }) => {
+      const rowFor = (learnerProfileId) =>
+        Array.from(container.querySelectorAll('.connect-learning-hub__row')).find(
+          (row) => row.querySelector('.connect-learning-hub__row-id')?.textContent === learnerProfileId
+        );
+      const buttonFor = (learnerProfileId) => rowFor(learnerProfileId).querySelector('.btn--danger-text');
+
+      const bEnabledInitially = !buttonFor('learner-b').disabled;
+
+      // Start revoking row A and leave its request pending. A second,
+      // synchronous click on the SAME (about-to-be-stale) button
+      // reference exercises onRevoke()'s own per-relationship
+      // duplicate guard for row A specifically -- it must still block,
+      // exactly as it did before this was made per-row.
+      const rowAButton = buttonFor('learner-a');
+      rowAButton.click();
+      rowAButton.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      const callsAfterRowADoubleClick = window.__testHooks.revokeCalls.length;
+      const rowBWhileAInFlight = buttonFor('learner-b');
+      const bEnabledWhileAInFlight = !rowBWhileAInFlight.disabled;
+      const bTextWhileAInFlight = rowBWhileAInFlight.textContent;
+      const aTextWhileAInFlight = buttonFor('learner-a').textContent;
+      const aDisabledWhileAInFlight = buttonFor('learner-a').disabled;
+
+      // Start revoking row B before row A finishes.
+      rowBWhileAInFlight.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      const callsAfterRowBStarts = window.__testHooks.revokeCalls.length;
+      const aTextBothInFlight = buttonFor('learner-a').textContent;
+      const bTextBothInFlight = buttonFor('learner-b').textContent;
+      const aDisabledBothInFlight = buttonFor('learner-a').disabled;
+      const bDisabledBothInFlight = buttonFor('learner-b').disabled;
+
+      // Resolve A only -- B must be completely unaffected by A finishing.
+      window.__testHooks.pendingRevokes['learner-a_c1'].resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      const aStatusAfterAResolves = rowFor('learner-a').querySelector('.connect-learning-hub__status-badge')?.textContent;
+      const aHasButtonAfterAResolves = !!rowFor('learner-a').querySelector('.btn--danger-text');
+      const bTextAfterAResolves = buttonFor('learner-b').textContent;
+      const bDisabledAfterAResolves = buttonFor('learner-b').disabled;
+
+      // Now resolve B.
+      window.__testHooks.pendingRevokes['learner-b_c1'].resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      const bStatusAfterBResolves = rowFor('learner-b').querySelector('.connect-learning-hub__status-badge')?.textContent;
+
+      return {
+        bEnabledInitially,
+        callsAfterRowADoubleClick,
+        bEnabledWhileAInFlight,
+        bTextWhileAInFlight,
+        aTextWhileAInFlight,
+        aDisabledWhileAInFlight,
+        callsAfterRowBStarts,
+        aTextBothInFlight,
+        bTextBothInFlight,
+        aDisabledBothInFlight,
+        bDisabledBothInFlight,
+        aStatusAfterAResolves,
+        aHasButtonAfterAResolves,
+        bTextAfterAResolves,
+        bDisabledAfterAResolves,
+        bStatusAfterBResolves,
+      };
+    })`,
+    {
+      relationships: [
+        makeRelationship({ learnerProfileId: 'learner-a', classroomId: 'c1' }),
+        makeRelationship({ learnerProfileId: 'learner-b', classroomId: 'c1' }),
+      ],
+      revokeBehavior: 'pending',
+    }
+  );
+
+  assert.equal(result.bEnabledInitially, true);
+
+  assert.equal(result.callsAfterRowADoubleClick, 1, 'a duplicate click on row A while its OWN revoke is in flight must still be blocked');
+  assert.equal(result.bEnabledWhileAInFlight, true, 'row B must remain enabled while a DIFFERENT row (A) is revoking -- the guard must never be global');
+  assert.equal(result.bTextWhileAInFlight, 'Revoke', 'row B shows no "Revoking..." state just because row A is revoking');
+  assert.equal(result.aTextWhileAInFlight, 'Revoking…');
+  assert.equal(result.aDisabledWhileAInFlight, true);
+
+  assert.equal(result.callsAfterRowBStarts, 2, 'starting row B is not blocked by row A\'s own in-flight guard -- both are tracked independently');
+  assert.equal(result.aTextBothInFlight, 'Revoking…');
+  assert.equal(result.bTextBothInFlight, 'Revoking…');
+  assert.equal(result.aDisabledBothInFlight, true);
+  assert.equal(result.bDisabledBothInFlight, true);
+
+  assert.equal(result.aStatusAfterAResolves, 'Revoked');
+  assert.equal(result.aHasButtonAfterAResolves, false, 'row A can never be revoked again once revoked');
+  assert.equal(result.bTextAfterAResolves, 'Revoking…', 'row B is completely unaffected by row A finishing -- it keeps its own independent in-flight state');
+  assert.equal(result.bDisabledAfterAResolves, true);
+
+  assert.equal(result.bStatusAfterBResolves, 'Revoked', 'row B resolves correctly on its own, separate timeline');
 });
