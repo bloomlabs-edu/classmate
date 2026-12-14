@@ -106,13 +106,14 @@ export function renderConnectLearningHubView(container, { classroom, currentUser
   let actionError = null;
   let isSubmittingAction = false;
   let notifiedPendingThisSession = false;
-  // Per-row, not global like isSubmittingAction above: "Recently
-  // decided" can show several ACTIVE rows at once (unlike Pending,
-  // where expandedRelationshipId already guarantees only one row is
-  // ever actionable), so disabling every Revoke button in the list for
-  // one row's in-flight request would be real, needless UX friction a
-  // single boolean would otherwise impose.
-  let revokingRelationshipId = null;
+  // A Set, not a single id or a boolean like isSubmittingAction above:
+  // "Recently decided" can show several ACTIVE rows at once (unlike
+  // Pending, where expandedRelationshipId already guarantees only one
+  // row is ever actionable), so a teacher revoking one student's
+  // connection must never disable another, unrelated row's own Revoke
+  // button — only the specific relationshipId actually in flight is
+  // ever in this set.
+  let revokingRelationshipIds = new Set();
 
   const allRosterStudents = classroom.teams.flatMap((team) => team.students.map((student) => ({ student, team })));
 
@@ -127,7 +128,7 @@ export function renderConnectLearningHubView(container, { classroom, currentUser
         selectedStudentId,
         actionError,
         isSubmittingAction,
-        revokingRelationshipId,
+        revokingRelationshipIds,
         allRosterStudents,
       },
       {
@@ -223,8 +224,8 @@ export function renderConnectLearningHubView(container, { classroom, currentUser
           );
           if (!confirmed) return;
           const relationshipId = buildRelationshipId(relationship.learnerProfileId, relationship.classroomId);
-          if (revokingRelationshipId) return; // a different row's revoke is already in flight; this one waits for its own click, not a global lock
-          revokingRelationshipId = relationshipId;
+          if (revokingRelationshipIds.has(relationshipId)) return; // THIS row's own revoke is already in flight; a different row's is never blocked by this check
+          revokingRelationshipIds.add(relationshipId);
           actionError = null;
           rerender();
           try {
@@ -235,7 +236,7 @@ export function renderConnectLearningHubView(container, { classroom, currentUser
             console.error('[ConnectLearningHubView] Failed to revoke this connection:', error);
             actionError = GENERIC_ACTION_ERROR;
           }
-          revokingRelationshipId = null;
+          revokingRelationshipIds.delete(relationshipId);
           rerender();
         },
       }
@@ -515,7 +516,7 @@ function renderDecidedRow(relationship, state, handlers) {
 
   if (relationship.status === 'ACTIVE') {
     const relationshipId = buildRelationshipId(relationship.learnerProfileId, relationship.classroomId);
-    const isRevokingThisRow = state.revokingRelationshipId === relationshipId;
+    const isRevokingThisRow = state.revokingRelationshipIds.has(relationshipId);
 
     const actions = document.createElement('div');
     actions.className = 'connect-learning-hub__row-actions';
@@ -524,11 +525,12 @@ function renderDecidedRow(relationship, state, handlers) {
     revokeButton.type = 'button';
     revokeButton.className = 'btn btn--text btn--danger-text';
     revokeButton.textContent = isRevokingThisRow ? 'Revoking…' : 'Revoke';
-    // Disabled while THIS row's own revoke is in flight, or while any
-    // other row's revoke is — matches onRevoke()'s own single-in-flight
-    // guard exactly, so the button's disabled state is never a lie
-    // about whether clicking it would actually do anything.
-    revokeButton.disabled = Boolean(state.revokingRelationshipId);
+    // Disabled only while THIS row's own revoke is in flight — matches
+    // onRevoke()'s own per-relationship guard exactly, so the button's
+    // disabled state is never a lie about whether clicking it would
+    // actually do anything. A different ACTIVE row's in-flight revoke
+    // never touches this one.
+    revokeButton.disabled = isRevokingThisRow;
     revokeButton.addEventListener('click', (event) => {
       event.stopPropagation();
       handlers.onRevoke(relationship);
