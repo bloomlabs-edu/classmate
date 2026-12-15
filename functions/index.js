@@ -50,9 +50,16 @@ import {
   handlePollDeviceSignIn,
 } from './src/deviceSignIn/deviceSignInEndpoints.js';
 import { handleVerifyLearnerConnectionRequest } from './src/verifyLearnerConnectionEndpoint.js';
+import { handleGetAchievementsForLearnerRequest } from './src/getAchievementsForLearnerEndpoint.js';
 import { handleGetNotebookObligationsForLearnerRequest } from './src/getNotebookObligationsForLearnerEndpoint.js';
 import { handleGetClassroomRosterForLearnerRequest } from './src/getClassroomRosterForLearnerEndpoint.js';
 import { handleActivateLearnerConnectionRequest } from './src/activateLearnerConnectionEndpoint.js';
+import { handleGetStandingsForLearnerRequest } from './src/getStandingsForLearnerEndpoint.js';
+import { handleGetStudentTimelineForLearnerRequest } from './src/getStudentTimelineForLearnerEndpoint.js';
+import { handleGetRecognitionForLearnerRequest } from './src/getRecognitionForLearnerEndpoint.js';
+import { handleGetAchievementEngineForLearnerRequest } from './src/getAchievementEngineForLearnerEndpoint.js';
+import { handleGetAssignmentsForLearnerRequest } from './src/getAssignmentsForLearnerEndpoint.js';
+import { handleGetStudentProfileForLearnerRequest } from './src/getStudentProfileForLearnerEndpoint.js';
 
 if (getApps().length === 0) {
   initializeApp();
@@ -228,6 +235,32 @@ export const verifyLearnerConnection = onRequest({ cors: false, invoker: 'public
 });
 
 // -----------------------------------------------------------------------
+// getAchievementsForLearner — a signed-in learner's own browser, via
+// Learning Hub's own backend proxy (never a browser directly to this
+// function, same server-to-server trust boundary as
+// verifyLearnerConnection above), reads their own Behaviour Badges for
+// one classroom they already have an ACTIVE connection to. Read-only;
+// see src/getAchievementsForLearnerEndpoint.js's own header comment for
+// the full design.
+//
+// `Cache-Control: private, no-store` on every response, success or
+// failure, matching getNotebookObligationsForLearner's own identical
+// convention — this endpoint's response can contain a real learner's
+// own badge data and must never be cached by any intermediary.
+// -----------------------------------------------------------------------
+export const getAchievementsForLearner = onRequest({ cors: false, invoker: 'public' }, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'method_not_allowed' });
+
+  const { httpStatus, body } = await handleGetAchievementsForLearnerRequest({
+    authorizationHeader: req.get('Authorization'),
+    body: await readJsonBody(req),
+    deps: { adminDb: getFirestore() },
+  });
+  res.status(httpStatus).json(body);
+});
+
+// -----------------------------------------------------------------------
 // Notebook Obligations — read-only endpoint Learning Hub calls to show a
 // learner their own outstanding notebook work. See
 // docs/architecture/NOTEBOOK_OBLIGATIONS_ENDPOINT.md for the full
@@ -335,6 +368,141 @@ export const activateLearnerConnection = onRequest({ cors: false, invoker: 'publ
       adminDb: getFirestore(),
       verifyIdToken: (idToken) => getAuth().verifyIdToken(idToken).then((decoded) => decoded.uid),
     },
+  });
+  res.status(httpStatus).json(body);
+});
+
+// -----------------------------------------------------------------------
+// Standings for Learner — WORK-0046 Recognition/Standings slice (see
+// docs/architecture/GET_STANDINGS_ENDPOINT.md). Same trust boundary as
+// verifyLearnerConnection/getNotebookObligationsForLearner/
+// getAchievementsForLearner above: `invoker: 'public'` because the real
+// security gate is the Learning Hub ID token + ownership check inside
+// handleGetStandingsForLearnerRequest, not IAM allowlisting. No CORS
+// handling — server-to-server call from Learning Hub's own backend,
+// never a browser directly.
+//
+// `Cache-Control: private, no-store` on every response — this endpoint
+// can contain a real learner's own standing, and must never be cached.
+// -----------------------------------------------------------------------
+export const getStandingsForLearner = onRequest({ cors: false, invoker: 'public' }, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'method_not_allowed' });
+
+  const { httpStatus, body } = await handleGetStandingsForLearnerRequest({
+    authorizationHeader: req.get('Authorization'),
+    body: await readJsonBody(req),
+    deps: { adminDb: getFirestore() },
+  });
+  res.status(httpStatus).json(body);
+});
+
+// -----------------------------------------------------------------------
+// Student Timeline for Learner — WORK-0046 Recognition/Standings slice
+// (see docs/architecture/GET_STUDENT_TIMELINE_ENDPOINT.md). Same trust
+// boundary as getStandingsForLearner above.
+// -----------------------------------------------------------------------
+export const getStudentTimelineForLearner = onRequest({ cors: false, invoker: 'public' }, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'method_not_allowed' });
+
+  const { httpStatus, body } = await handleGetStudentTimelineForLearnerRequest({
+    authorizationHeader: req.get('Authorization'),
+    body: await readJsonBody(req),
+    deps: { adminDb: getFirestore() },
+  });
+  res.status(httpStatus).json(body);
+});
+
+// -----------------------------------------------------------------------
+// Recognition Wall for Learner — WORK-0046 Recognition Wall slice (see
+// docs/architecture/GET_RECOGNITION_WALL_ENDPOINT.md). Same trust
+// boundary as getStandingsForLearner/getStudentTimelineForLearner above:
+// `invoker: 'public'` because the real security gate is the Learning
+// Hub ID token + ownership check inside
+// handleGetRecognitionForLearnerRequest, not IAM allowlisting. No CORS
+// handling — server-to-server call from Learning Hub's own backend,
+// never a browser directly.
+//
+// `Cache-Control: private, no-store` on every response — recomputed
+// fresh on every call (Recognition Wall has no persisted record to
+// cache against), and can contain a real learner's own standing.
+// -----------------------------------------------------------------------
+export const getRecognitionForLearner = onRequest({ cors: false, invoker: 'public' }, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'method_not_allowed' });
+
+  const { httpStatus, body } = await handleGetRecognitionForLearnerRequest({
+    authorizationHeader: req.get('Authorization'),
+    body: await readJsonBody(req),
+    deps: { adminDb: getFirestore() },
+  });
+  res.status(httpStatus).json(body);
+});
+
+// -----------------------------------------------------------------------
+// getAchievementEngineForLearner — a signed-in learner's own leveled
+// Badge & Achievement Engine summary (genuinely distinct from
+// getAchievementsForLearner's `student.badges[]`; see
+// src/getAchievementEngineForLearnerEndpoint.js's own header comment).
+// Trust enforced entirely inside handleGetAchievementEngineForLearnerRequest,
+// same as getAchievementsForLearner above: `invoker: 'public'` because
+// the real gate is token verification + ownership binding, not IAM
+// allowlisting. No CORS handling — server-to-server call from Learning
+// Hub's own backend, never a browser directly.
+//
+// `Cache-Control: private, no-store` — can contain a real learner's own
+// badge/level data.
+// -----------------------------------------------------------------------
+export const getAchievementEngineForLearner = onRequest({ cors: false, invoker: 'public' }, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'method_not_allowed' });
+
+  const { httpStatus, body } = await handleGetAchievementEngineForLearnerRequest({
+    authorizationHeader: req.get('Authorization'),
+    body: await readJsonBody(req),
+    deps: { adminDb: getFirestore() },
+  });
+  res.status(httpStatus).json(body);
+});
+
+// -----------------------------------------------------------------------
+// getAssignmentsForLearner — a signed-in learner's own real, student-
+// facing Assignments (listing, due dates, ratings/completion/checkpoint
+// progress). See src/getAssignmentsForLearnerEndpoint.js's own header
+// comment for the full reasoning, including why there is no separate
+// "historical" variant of this endpoint. Same trust/CORS/caching posture
+// as every endpoint above.
+// -----------------------------------------------------------------------
+export const getAssignmentsForLearner = onRequest({ cors: false, invoker: 'public' }, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'method_not_allowed' });
+
+  const { httpStatus, body } = await handleGetAssignmentsForLearnerRequest({
+    authorizationHeader: req.get('Authorization'),
+    body: await readJsonBody(req),
+    deps: { adminDb: getFirestore() },
+  });
+  res.status(httpStatus).json(body);
+});
+
+// -----------------------------------------------------------------------
+// getStudentProfileForLearner — a signed-in learner's own real ClassMate
+// Student Profile (bucket, 6-stat summary, weekly points graph,
+// Achievement Engine badges, Notebooks, Assignments, Recent Recognition),
+// aggregating the already-built per-feature projections rather than
+// recomputing anything. See src/getStudentProfileForLearnerEndpoint.js's
+// own header comment for the full reasoning. Same trust/CORS/caching
+// posture as every endpoint above.
+// -----------------------------------------------------------------------
+export const getStudentProfileForLearner = onRequest({ cors: false, invoker: 'public' }, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'method_not_allowed' });
+
+  const { httpStatus, body } = await handleGetStudentProfileForLearnerRequest({
+    authorizationHeader: req.get('Authorization'),
+    body: await readJsonBody(req),
+    deps: { adminDb: getFirestore() },
   });
   res.status(httpStatus).json(body);
 });
