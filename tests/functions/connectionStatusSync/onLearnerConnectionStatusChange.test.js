@@ -125,3 +125,8 @@ test('REVOKED -> ACTIVE (should be impossible per firestore.rules, but defensive
   assert.equal(entries.length, 1);
   assert.equal(entries[0].status, 'ACTIVE');
 });
+
+test('DEFENSIVE GUARD: event.data itself being undefined (permitted by the real onDocumentUpdated event type, Change<QueryDocumentSnapshot> | undefined) is handled safely -- no throw, no outbox entry created', async () => {
+  await handleLearnerConnectionStatusChange(undefined, { adminDb: db });
+  assert.deepEqual(await outboxEntries(), []);
+});

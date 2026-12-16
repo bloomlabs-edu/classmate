@@ -41,6 +41,13 @@ const RELEVANT_STATUSES = new Set(['ACTIVE', 'REVOKED']);
  * @param {{adminDb: import('firebase-admin/firestore').Firestore}} deps
  */
 export async function handleLearnerConnectionStatusChange(change, deps) {
+  // The real onDocumentUpdated event's own type signature is
+  // `Change<QueryDocumentSnapshot> | undefined` -- `event.data` itself
+  // can be undefined, not just a field on it. Guarded here (the pure,
+  // testable core), not only in the registerOnLearnerConnectionStatusChange
+  // wrapper, so this exact case is directly testable the same way every
+  // other case in this function already is.
+  if (!change) return;
   const before = change.before.data();
   const after = change.after.data();
   if (!before || !after) return; // defensive -- onDocumentUpdated always has both, but never assume
