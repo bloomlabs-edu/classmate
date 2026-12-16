@@ -24,6 +24,15 @@
         { "fieldPath": "studentId", "order": "ASCENDING" },
         { "fieldPath": "status", "order": "ASCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "connectionStatusSyncOutbox",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "deliveredAt", "order": "ASCENDING" },
+        { "fieldPath": "needsManualReview", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "ASCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []

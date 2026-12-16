@@ -53,6 +53,8 @@ import { handleVerifyLearnerConnectionRequest } from './src/verifyLearnerConnect
 import { handleGetNotebookObligationsForLearnerRequest } from './src/getNotebookObligationsForLearnerEndpoint.js';
 import { handleGetClassroomRosterForLearnerRequest } from './src/getClassroomRosterForLearnerEndpoint.js';
 import { handleActivateLearnerConnectionRequest } from './src/activateLearnerConnectionEndpoint.js';
+import { registerOnLearnerConnectionStatusChange } from './src/connectionStatusSync/onLearnerConnectionStatusChange.js';
+import { registerProcessConnectionSyncOutbox } from './src/connectionStatusSync/processConnectionSyncOutbox.js';
 
 if (getApps().length === 0) {
   initializeApp();
@@ -338,3 +340,26 @@ export const activateLearnerConnection = onRequest({ cors: false, invoker: 'publ
   });
   res.status(httpStatus).json(body);
 });
+
+// -----------------------------------------------------------------------
+// Connection-status synchronisation (ClassMate -> Learning Hub) — see
+// src/connectionStatusSync/ for the full design. Two new functions, both
+// new patterns for this repository (every other function above is
+// onRequest):
+//
+//   onLearnerConnectionStatusChange — a Firestore trigger. Observes
+//   learnerClassroomRelationships writes and records an outbox entry
+//   for PENDING->ACTIVE and ACTIVE->REVOKED only. Never writes back to
+//   that collection, never calls Learning Hub itself.
+//
+//   processConnectionSyncOutbox — a scheduled function (every minute).
+//   The ONE code path that ever calls Learning Hub's
+//   syncClassroomConnectionStatus endpoint, via claim-and-lease
+//   (outboxRepository.js) so the first delivery attempt and every retry
+//   share one mechanism, never two independently racing paths.
+//
+// Neither function changes any existing behavior; both are purely
+// additive observers of data this repository already owns.
+// -----------------------------------------------------------------------
+export const onLearnerConnectionStatusChange = registerOnLearnerConnectionStatusChange(getFirestore());
+export const processConnectionSyncOutbox = registerProcessConnectionSyncOutbox(getFirestore());
