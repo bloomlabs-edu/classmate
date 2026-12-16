@@ -82,11 +82,45 @@ export async function createIfAbsent(adminDb, event) {
  * what makes the actual claim race-safe; this is only the candidate
  * list.
  */
+/**
+ * REQUIRES A FIRESTORE COMPOSITE INDEX — not yet added to
+ * firestore.indexes.json, not deployed, per explicit instruction to
+ * document only. Two equality filters (deliveredAt, needsManualReview)
+ * plus an orderBy on a third, different field (createdAt) is exactly
+ * the shape Firestore's own indexing rules require a composite index
+ * for — the automatic single-field indexes Firestore maintains by
+ * default cannot satisfy this combination. The exact entry this
+ * collection would need, in the same shape as this repository's
+ * existing firestore.indexes.json entries:
+ *
+ *   {
+ *     "collectionGroup": "connectionStatusSyncOutbox",
+ *     "queryScope": "COLLECTION",
+ *     "fields": [
+ *       { "fieldPath": "deliveredAt", "order": "ASCENDING" },
+ *       { "fieldPath": "needsManualReview", "order": "ASCENDING" },
+ *       { "fieldPath": "createdAt", "order": "ASCENDING" }
+ *     ]
+ *   }
+ *
+ * The local Firestore emulator does not enforce index requirements by
+ * default, so this query already runs successfully in every test in
+ * this repository — that does NOT mean it is deployable as-is against
+ * production without this index existing first.
+ */
 export async function listClaimable(adminDb, { limit = 25, now = Date.now() } = {}) {
+  // ORDERED BY createdAt, oldest first -- without this, Firestore's
+  // default ordering for an unordered query is unspecified and not
+  // guaranteed to be creation-time order. Under sustained volume
+  // (more claimable entries than `limit` at once), an unordered query
+  // risks the same arbitrary subset being returned sweep after sweep,
+  // starving older entries indefinitely behind newer ones that happen
+  // to sort first. FIFO processing order removes that risk entirely.
   const snap = await adminDb
     .collection(OUTBOX_COLLECTION)
     .where('deliveredAt', '==', null)
     .where('needsManualReview', '==', false)
+    .orderBy('createdAt', 'asc')
     .limit(limit)
     .get();
   return snap.docs.filter((doc) => {

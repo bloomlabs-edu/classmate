@@ -21,6 +21,7 @@ import {
   completeFailure,
   listClaimable,
   OUTBOX_MAX_ATTEMPTS,
+  OUTBOX_COLLECTION_NAME,
 } from '../../../functions/src/connectionStatusSync/outboxRepository.js';
 
 process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8080';
@@ -165,4 +166,27 @@ test('listClaimable excludes already-delivered entries', async () => {
   await completeSuccess(db, 'rel-3_1000_0', { leaseToken: 'tokenX' });
   const claimable = await listClaimable(db);
   assert.equal(claimable.some((d) => d.id === 'rel-3_1000_0'), false, 'a delivered entry must never be offered for claiming again');
+});
+
+test('CHRONOLOGICAL ORDERING: listClaimable returns older eligible entries before newer ones, even when inserted out of order and limited below the total count', async () => {
+  // Seeded directly (not via createIfAbsent) so createdAt is fully
+  // controlled rather than depending on real wall-clock timing --
+  // inserted in a SCRAMBLED order (newest, oldest, middle) specifically
+  // so a passing result can only be explained by the query's own
+  // ordering, never by insertion or document-ID order.
+  const base = {
+    relationshipId: 'order-rel', learnerProfileId: 'order-learner', classroomId: 'order-classroom',
+    status: 'ACTIVE', versionSeconds: 1, versionNanos: 0,
+    attempts: 0, deliveredAt: null, needsManualReview: false, leaseToken: null, leaseExpiresAt: null,
+  };
+  await db.collection(OUTBOX_COLLECTION_NAME).doc('order-newest').set({ ...base, createdAt: '2026-01-03T00:00:00.000Z' });
+  await db.collection(OUTBOX_COLLECTION_NAME).doc('order-oldest').set({ ...base, createdAt: '2026-01-01T00:00:00.000Z' });
+  await db.collection(OUTBOX_COLLECTION_NAME).doc('order-middle').set({ ...base, createdAt: '2026-01-02T00:00:00.000Z' });
+
+  const firstPage = await listClaimable(db, { limit: 2 });
+  assert.deepEqual(firstPage.map((d) => d.id), ['order-oldest', 'order-middle'], 'the two OLDEST eligible entries must be returned first, never the newest');
+
+  const fullList = await listClaimable(db, { limit: 25 });
+  const orderedIds = fullList.map((d) => d.id).filter((id) => id.startsWith('order-'));
+  assert.deepEqual(orderedIds, ['order-oldest', 'order-middle', 'order-newest'], 'the full claimable set must come back in strict chronological order');
 });
