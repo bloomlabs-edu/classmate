@@ -16,7 +16,8 @@ import assert from 'node:assert/strict';
 import { initializeApp, getApps } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { createIfAbsent, claim } from '../../../functions/src/connectionStatusSync/outboxRepository.js';
-import { processConnectionSyncOutboxOnce } from '../../../functions/src/connectionStatusSync/processConnectionSyncOutbox.js';
+import { processConnectionSyncOutboxOnce, LEASE_DURATION_MS, WORKER_TIMEOUT_SECONDS } from '../../../functions/src/connectionStatusSync/processConnectionSyncOutbox.js';
+import { CALL_TIMEOUT_MS } from '../../../functions/src/connectionStatusSync/callSyncClassroomConnectionStatus.js';
 
 process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8080';
 
@@ -131,4 +132,43 @@ test('MULTIPLE ENTRIES: a sweep processes every currently-claimable entry, not j
     makeLeaseToken: makeLeaseTokenSequence(),
   });
   assert.equal(result.processed, 2);
+});
+
+test('A TIMED-OUT CALL (simulated: callSyncClassroomConnectionStatus resolves false after a delay, exactly as the real timeout-wrapped implementation does) is accounted as a real failed attempt, and its lease is fully released -- a subsequent sweep can reclaim and retry it', async () => {
+  await createIfAbsent(db, sampleEvent());
+  const slowFalse = () => new Promise((resolve) => setTimeout(() => resolve(false), 50));
+
+  const first = await processConnectionSyncOutboxOnce({
+    adminDb: db,
+    callSyncClassroomConnectionStatus: slowFalse,
+    makeLeaseToken: makeLeaseTokenSequence(),
+  });
+  assert.equal(first.processed, 1);
+  const afterFirst = await db.collection('connectionStatusSyncOutbox').doc('rel-1_1000_0').get();
+  assert.equal(afterFirst.data().attempts, 1, 'a timed-out call must increment attempts exactly like any other failure, never bypassing accounting');
+  assert.equal(afterFirst.data().leaseToken, null, 'the lease must be fully released after the timeout-induced failure, not left dangling');
+  assert.equal(afterFirst.data().deliveredAt, null);
+
+  // A later sweep must be able to reclaim and retry it -- proves the
+  // released lease genuinely permits a fresh claim, not just that the
+  // field happens to read null.
+  const second = await processConnectionSyncOutboxOnce({
+    adminDb: db,
+    callSyncClassroomConnectionStatus: async () => true,
+    makeLeaseToken: makeLeaseTokenSequence(),
+  });
+  assert.equal(second.processed, 1, 'the entry must be reclaimable and retried on the very next sweep');
+  const afterSecond = await db.collection('connectionStatusSyncOutbox').doc('rel-1_1000_0').get();
+  // attempts only ever counts FAILED attempts (toward the MAX_ATTEMPTS
+  // manual-review cap) -- completeSuccess() deliberately never touches
+  // it, so it correctly stays at 1 (from the timed-out failure above),
+  // not 2, once the retry succeeds.
+  assert.equal(afterSecond.data().attempts, 1);
+  assert.notEqual(afterSecond.data().deliveredAt, null, 'the retry must be able to succeed and mark delivered');
+});
+
+test('EXECUTION BUDGET COMPATIBILITY: WORKER_TIMEOUT_SECONDS sits strictly between one call timeout and the full lease duration', () => {
+  const workerTimeoutMs = WORKER_TIMEOUT_SECONDS * 1000;
+  assert.equal(workerTimeoutMs > CALL_TIMEOUT_MS, true, `the worker must have room for at least one full call timeout (worker=${workerTimeoutMs}ms, call=${CALL_TIMEOUT_MS}ms)`);
+  assert.equal(workerTimeoutMs < LEASE_DURATION_MS, true, `the worker's own timeout must stay below the lease duration, so a killed sweep's claimed leases are always guaranteed to expire and become reclaimable shortly afterward (worker=${workerTimeoutMs}ms, lease=${LEASE_DURATION_MS}ms)`);
 });

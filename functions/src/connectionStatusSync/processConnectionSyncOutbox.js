@@ -86,12 +86,45 @@ export async function processConnectionSyncOutboxOnce(deps) {
   return { processed };
 }
 
+/**
+ * EXECUTION LIMITS, reasoned explicitly against this feature's own
+ * other constants (not left at platform defaults):
+ *
+ *   timeoutSeconds: 120 (2 minutes). Up to 4 full CALL_TIMEOUT_MS
+ *   (callSyncClassroomConnectionStatus.js, 30s) cycles fit sequentially
+ *   within this budget even in a worst case where every attempt in the
+ *   sweep times out -- comfortable headroom for this feature's actual
+ *   expected volume (a handful of teacher activation/revocation events,
+ *   not dozens at once). Deliberately kept BELOW LEASE_DURATION_MS (3
+ *   minutes, 180s): if a sweep genuinely runs long enough to be killed
+ *   by this timeout, every lease it had claimed is still guaranteed to
+ *   expire shortly afterward (at claim-time + 180s) and become
+ *   reclaimable by a later sweep -- the function is never killed WHILE
+ *   holding a lease that looks falsely "fresh" to the next invocation
+ *   for longer than necessary. An extreme sweep (e.g. 25 simultaneous
+ *   entries all timing out) would not finish within 120s -- this is
+ *   safe, not a correctness gap: whatever this sweep doesn't finish is
+ *   left with an expired-or-expiring lease, claimable again on the very
+ *   next minute's tick (see outboxRepository.js's own claim()).
+ *
+ *   memory: 256MiB. This function does a handful of Firestore
+ *   reads/writes and at most `limit` (25) sequential HTTP calls with no
+ *   large payloads or in-memory buffering -- a modest, standard
+ *   allocation, not the platform's 256MiB default-by-omission but an
+ *   explicit, deliberate choice at that same value.
+ */
+export const WORKER_TIMEOUT_SECONDS = 120;
+export const WORKER_MEMORY = '256MiB';
+
 export function registerProcessConnectionSyncOutbox(adminDb) {
   // Every minute -- the finest granularity Cloud Scheduler supports --
   // matching the existing shipped UI's own "immediately" promise
   // (ConnectLearningHubView.js's revoke confirmation dialog) as closely
   // as a polling design reasonably can.
-  return onSchedule('* * * * *', async () => {
-    await processConnectionSyncOutboxOnce({ adminDb });
-  });
+  return onSchedule(
+    { schedule: '* * * * *', timeoutSeconds: WORKER_TIMEOUT_SECONDS, memory: WORKER_MEMORY },
+    async () => {
+      await processConnectionSyncOutboxOnce({ adminDb });
+    }
+  );
 }
