@@ -83,15 +83,14 @@ export async function createIfAbsent(adminDb, event) {
  * list.
  */
 /**
- * REQUIRES A FIRESTORE COMPOSITE INDEX — not yet added to
- * firestore.indexes.json, not deployed, per explicit instruction to
- * document only. Two equality filters (deliveredAt, needsManualReview)
- * plus an orderBy on a third, different field (createdAt) is exactly
- * the shape Firestore's own indexing rules require a composite index
- * for — the automatic single-field indexes Firestore maintains by
- * default cannot satisfy this combination. The exact entry this
- * collection would need, in the same shape as this repository's
- * existing firestore.indexes.json entries:
+ * REQUIRES A FIRESTORE COMPOSITE INDEX — added to
+ * firestore.indexes.json (this repository), matching this exact query
+ * field-for-field, but NOT deployed as part of this change. Two
+ * equality filters (deliveredAt, needsManualReview) plus an orderBy on
+ * a third, different field (createdAt) is exactly the shape
+ * Firestore's own indexing rules require a composite index for — the
+ * automatic single-field indexes Firestore maintains by default cannot
+ * satisfy this combination. The committed entry:
  *
  *   {
  *     "collectionGroup": "connectionStatusSyncOutbox",
