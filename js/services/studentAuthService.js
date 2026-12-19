@@ -126,6 +126,21 @@ export async function ensureAnonymousSignIn(slotIndex) {
 }
 
 /**
+ * This slot's own, real Firebase ID token — ensures anonymous sign-in
+ * first (safe to call even if already signed in, see
+ * ensureAnonymousSignIn() above), then returns a fresh ID token for
+ * whatever Cloud Function call needs to prove this slot's identity
+ * server-side (see services/studentJoinService.js's confirmStudentJoin(),
+ * the first caller of this — Cloud Functions have no way to verify a
+ * caller's uid other than a real, signed ID token; a client-supplied uid
+ * alone proves nothing).
+ */
+export async function getIdTokenForSlot(slotIndex) {
+  await ensureAnonymousSignIn(slotIndex);
+  return getAuthForSlot(slotIndex).currentUser.getIdToken();
+}
+
+/**
  * The currently-active student profile's own slot, signed in and
  * ready. Returns { slotIndex, uid }, or null if no student profile is
  * currently active on this device at all.

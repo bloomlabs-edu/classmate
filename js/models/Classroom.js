@@ -160,7 +160,8 @@
  *                    interchangeable with the co-teacher code. Live
  *                    today (see services/classroomService.js's
  *                    ensureStudentJoinCode(), services/workspaceService.js's
- *                    resolveStudentJoinCode()/markStudentJoinedPortal(),
+ *                    resolveStudentJoinCode() and
+ *                    services/studentJoinService.js's confirmStudentJoin(),
  *                    and ui/student-portal/onboarding/). This is
  *                    separate from real STUDENT/PARENT membership —
  *                    see config/memberRoles.js — which remains

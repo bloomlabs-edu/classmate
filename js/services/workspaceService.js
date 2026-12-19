@@ -36,6 +36,36 @@ import { NOTIFICATION_CATEGORIES } from '../config/notificationCategories.js';
 import { logPersistenceEvent } from './persistenceLogger.js';
 import * as workspaceCoordinator from './workspaceCoordinator.js';
 import { createSaveStateMachine } from './classroomSaveStateMachine.js';
+import * as studentJoinService from './studentJoinService.js';
+import * as studentAuthService from './studentAuthService.js';
+import * as studentDeviceService from './studentDeviceService.js';
+
+/**
+ * The four fields now being migrated to the Admin-SDK-only
+ * `classrooms/{id}/secrets/main` subcollection (see firestore.rules'
+ * own comment on that subcollection and
+ * functions/src/shared/classroomSecrets.js). Defense in depth, client
+ * side: even though the parent classroom document still legitimately
+ * carries these fields for now (this release is additive, not a
+ * cutover — see that subcollection's own comment), getClassroomOnce()
+ * below strips them before handing the result to ANY caller, so no
+ * client code path — teacher or student — can come to depend on
+ * reading them from here, even while the legacy embedded fields still
+ * exist on the server. A teacher's own Settings/Student Access screens
+ * continue to see these fields exactly as before via the live
+ * `subscribeToClassroom()` subscription, which this stripping does not
+ * touch — only this one-time-read path.
+ */
+const CLASSROOM_SECRET_FIELDS = ['classroomJoinCode', 'classroomStudentJoinCode', 'deviceResetPin', 'visitorAccessCode'];
+
+function stripClassroomSecrets(classroom) {
+  if (!classroom) return classroom;
+  const stripped = { ...classroom };
+  for (const field of CLASSROOM_SECRET_FIELDS) {
+    delete stripped[field];
+  }
+  return stripped;
+}
 
 let onChangeCallback = null;
 let unsubscribeRefs = null;
@@ -485,12 +515,82 @@ export function hasClassroomSubscription(classroomId) {
  * getClassroomById() above, which reads from the teacher-side
  * subscription cache (classroomService.listClassrooms()) that a
  * student device never populates. Used by
- * services/studentPortalDataService.js, the same way
- * resolveStudentJoinCode()/markStudentJoinedPortal() already read
- * directly via the repository rather than the cache.
+ * services/studentPortalDataService.js and other student-portal call
+ * sites, the same way this always read directly via the repository
+ * rather than the cache.
+ *
+ * Strips the four classroom secret fields (classroomJoinCode/
+ * classroomStudentJoinCode/deviceResetPin/visitorAccessCode — see
+ * stripClassroomSecrets() above) before returning, as defense in depth:
+ * no caller of this specific function should ever need them, now that
+ * joining (student or co-teacher) goes through its own dedicated,
+ * narrower path (see services/studentJoinService.js,
+ * workspaceService.joinClassroomByCode()). A caller with a genuine,
+ * reviewed need for one of these four fields reads the repository
+ * directly instead (via getClassroomOnceWithDb() or plain
+ * getClassroomOnce()), bypassing this stripping deliberately — see
+ * verifyDeviceResetPin() below, the one such caller today.
+ *
+ * IMPORTANT CAVEAT a student-portal caller must account for: this read
+ * always goes through the DEFAULT Firebase app's Firestore instance
+ * (see repositories/firestoreClassroomRepository.js's own `_getDb()`),
+ * which carries the DEFAULT app's own Auth state — NEVER a student
+ * device's own per-slot anonymous identity (see
+ * services/studentAuthService.js's own header comment on why student
+ * auth deliberately lives on separate, named Firebase Apps). Under the
+ * new, studentSessionLinks-based `get` rule (see firestore.rules), a
+ * read through THIS function therefore succeeds for a signed-in
+ * teacher (memberUids) but NOT for a student device, no matter how
+ * genuinely linked that device's own slot identity is — a student-
+ * portal caller needing an authenticated student read must use
+ * getClassroomOnceAsStudent() below instead, which reads through that
+ * slot's own Firestore instance so its anonymous uid is actually on the
+ * wire.
  */
-export function getClassroomOnce(classroomId) {
-  return repository.getClassroomOnce(classroomId);
+export async function getClassroomOnce(classroomId) {
+  const classroom = await repository.getClassroomOnce(classroomId);
+  return stripClassroomSecrets(classroom);
+}
+
+/**
+ * The student-portal-correct counterpart to getClassroomOnce() above —
+ * see that function's own "IMPORTANT CAVEAT" comment for why this one
+ * exists at all. Ensures `slotIndex`'s own Firebase Anonymous Auth
+ * identity is signed in, then reads through THAT slot's own Firestore
+ * instance (services/studentAuthService.js's getFirestoreForSlot()) so
+ * its uid is genuinely on the wire for firestore.rules' own
+ * studentSessionLinks `exists()` check — a read through the default-app
+ * instance getClassroomOnce() uses would carry no student identity at
+ * all and simply fail the new rule. Also strips the four classroom
+ * secret fields, same as getClassroomOnce().
+ */
+export async function getClassroomOnceAsStudent(classroomId, slotIndex) {
+  await studentAuthService.ensureAnonymousSignIn(slotIndex);
+  const db = studentAuthService.getFirestoreForSlot(slotIndex);
+  const classroom = await repository.getClassroomOnceWithDb(db, classroomId);
+  return stripClassroomSecrets(classroom);
+}
+
+/**
+ * The student-portal-correct counterpart to subscribeToClassroom()
+ * below — same reasoning as getClassroomOnceAsStudent() above, for a
+ * LIVE listener instead of a one-time read (see
+ * services/studentPortalDataService.js's own startClassroomSubscription(),
+ * the Student Portal's single owned subscription). Resolves once
+ * `slotIndex`'s own anonymous sign-in has completed and the first
+ * snapshot has arrived, mirroring subscribeToClassroom()'s own
+ * first-snapshot contract as used by that caller. Every snapshot handed
+ * to `onChange` has the four secret fields already stripped.
+ */
+export async function subscribeToClassroomAsStudent(classroomId, slotIndex, onChange, onError) {
+  await studentAuthService.ensureAnonymousSignIn(slotIndex);
+  const db = studentAuthService.getFirestoreForSlot(slotIndex);
+  return repository.subscribeToClassroomWithDb(
+    db,
+    classroomId,
+    (classroom) => onChange(stripClassroomSecrets(classroom)),
+    onError
+  );
 }
 
 /** See repositories/classroomRepository.js's own appendStudentEvents() for why this is a separate, targeted write rather than going through save(). */
@@ -697,35 +797,70 @@ export function createStudentJoinCodeMapping(code, classroomId) {
  * against this classroom's Device Reset PIN — see
  * services/studentDeviceService.js's trusted-device model and
  * models/Classroom.js's doc comment on `deviceResetPin` for the full
- * reasoning. Read-only, so unlike markStudentJoinedPortal() below this
- * doesn't touch the unauthenticated-write permission gap at all — a
- * device already reads this same classroom document to resolve its
- * roster in the first place.
+ * reasoning. Read-only — this never touches a write path at all.
+ *
+ * REMEDIATED (see docs/architecture/CLASSROOM_READ_SECURITY_REMEDIATION.md):
+ * this is only ever called from a device that ALREADY has at least one
+ * approved, previously-confirmed profile (adding a 2nd/3rd profile, or
+ * removing one — see StudentDevicePinPromptView.js's own header
+ * comment; never shown for a fresh device's first profile). So unlike
+ * a truly fresh join, a real studentSessionLinks entry already exists
+ * here — this reads via that EXISTING profile's own per-slot Firestore
+ * instance (any approved profile's identity works equally well, since
+ * the rule's session-link check is classroom-scoped, not student-
+ * scoped), never the default-app instance, so firestore.rules' new
+ * `get` rule actually has a real uid to check. Returns false (never
+ * throws its own error) if this device somehow has no approved profile
+ * for this classroom at all — structurally shouldn't happen given this
+ * function's only two real callers, but fails closed rather than
+ * guessing a slot.
  */
 export async function verifyDeviceResetPin(classroomId, enteredPin) {
-  const classroom = await repository.getClassroomOnce(classroomId);
+  const approved = studentDeviceService.getApprovedProfiles().find((p) => p.classroomId === classroomId);
+  if (!approved) return false;
+  const slotIndex = studentDeviceService.getSlotForStudent(approved.studentId);
+  if (slotIndex === null) return false;
+
+  // Deliberately NOT getClassroomOnceAsStudent() — that strips
+  // deviceResetPin along with the other three secret fields (defense
+  // in depth for every OTHER student-portal caller, none of which need
+  // it). This is the one legitimate, reviewed exception: the actual
+  // value must reach this comparison. Same per-slot Firestore instance
+  // either way, for the same reason — see this function's own comment
+  // above.
+  await studentAuthService.ensureAnonymousSignIn(slotIndex);
+  const db = studentAuthService.getFirestoreForSlot(slotIndex);
+  const classroom = await repository.getClassroomOnceWithDb(db, classroomId);
   if (!classroom || !classroom.deviceResetPin) return false;
   return String(enteredPin).trim() === String(classroom.deviceResetPin).trim();
 }
 
 /**
- * Resolves a student join code to the classroom it belongs to —
- * read-only, and deliberately not the same operation as
- * joinClassroomByCode() above: no membership is added, no account is
- * involved, nothing is written. Returns the classroom (so the caller
- * can show its real roster) or null if the code doesn't match
- * anything. This is genuinely new, additive surface — it doesn't
- * touch identity/studentIdentityService.js or any PIN/consent
- * machinery at all.
+ * Resolves a student join code to `{ classroomId, rosterNames }` — NOT
+ * the same operation as joinClassroomByCode() above: no membership is
+ * added, no account is involved. REMEDIATED (see
+ * docs/architecture/CLASSROOM_READ_SECURITY_REMEDIATION.md): this used
+ * to be a direct, read-only client Firestore read of the full classroom
+ * document (viable only because of the former `|| true` rule — see
+ * firestore.rules' own comment on why that could never be scoped
+ * safely). Now a thin wrapper around the `joinWithStudentCode` Cloud
+ * Function (see services/studentJoinService.js) — Admin SDK, rate-
+ * limited, returns only a classroomId and roster names, never the
+ * classroom document, never any secret. Returns null for any invalid
+ * code, rate limit, or network error alike (the caller, e.g.
+ * ui/student-portal/onboarding/StudentJoinClassroomView.js, already
+ * only ever showed one generic "that code doesn't match a classroom"
+ * message for every failure case before this change, so this preserves
+ * that exact behavior).
  */
 export async function resolveStudentJoinCode(code) {
   const normalizedCode = code.trim().toUpperCase();
   if (!normalizedCode) return null;
 
-  const classroomId = await repository.getClassroomIdByStudentJoinCode(normalizedCode);
-  if (!classroomId) return null;
+  const result = await studentJoinService.joinWithStudentCode(normalizedCode);
+  if (!result.ok) return null;
 
-  return repository.getClassroomOnce(classroomId);
+  return { classroomId: result.classroomId, rosterNames: result.rosterNames };
 }
 
 /**
@@ -770,36 +905,20 @@ export async function revokeVisitorAccess(code) {
   await repository.revokeVisitorAccess(code);
 }
 
-/**
- * The one shared, teacher-visible write in this whole flow: marks a
- * specific student as having opened the Portal at least once. This is
- * what lets Student Access show anything at all — without it, a
- * device tapping a name would only ever update its own local storage,
- * invisible to the teacher. Deliberately a narrow flag, not an
- * account or a session record.
- *
- * Deliberately fault-tolerant: a student device has no Firebase Auth
- * at all (see studentDeviceService.js), and the current, correctly
- * restrictive Firestore rules reject this write for exactly that
- * reason — there is no safe rule that can permit an unauthenticated
- * client to mutate one nested field without also permitting it to
- * mutate anything else in the document (see firestore.rules' own
- * comment on this same limitation). Rather than block a student's own
- * access to the Portal on a teacher-facing indicator succeeding, a
- * failure here is caught and logged, not thrown — the student still
- * proceeds. The proper fix (restructuring this flag to a top-level
- * field a rule CAN safely permit) is tracked separately, not solved
- * by making this call block the student experience in the meantime.
- */
-export async function markStudentJoinedPortal(classroomId, studentId) {
-  try {
-    const classroom = await repository.getClassroomOnce(classroomId);
-    if (!classroom) return;
-    const student = classroom.teams.flatMap((team) => team.students).find((s) => s.id === studentId);
-    if (!student || student.hasJoinedPortal) return;
-    student.hasJoinedPortal = true;
-    await repository.saveClassroom(classroom);
-  } catch (error) {
-    console.warn('[workspaceService] markStudentJoinedPortal failed (non-blocking, student proceeds regardless):', error);
-  }
-}
+// markStudentJoinedPortal() — REMOVED (see
+// docs/architecture/CLASSROOM_READ_SECURITY_REMEDIATION.md and
+// firestore.rules' own former "NOT YET SUPPORTED" comment on this exact
+// gap, now resolved). This used to be a client write that always
+// silently failed under correctly-restrictive rules (an unauthenticated
+// student device cannot safely be permitted to mutate one nested field
+// without also being able to mutate anything else in the document).
+// The fix was never a looser rule — it's that the SAME trusted server
+// process that now verifies a student's roster-name pick
+// (confirmStudentJoin, see services/studentJoinService.js and
+// functions/src/studentJoin/studentJoinRepository.js) also flips
+// hasJoinedPortal := true for that exact student, in the same Admin-SDK
+// transaction, at the same moment. No client write path for this field
+// exists, or is needed, any more — see
+// ui/student-portal/onboarding/StudentDeviceFlow.js's own fresh-join
+// flow, which now calls confirmStudentJoin() directly instead of this
+// function.

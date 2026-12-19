@@ -50,6 +50,7 @@ import {
   handlePollDeviceSignIn,
 } from './src/deviceSignIn/deviceSignInEndpoints.js';
 import { handleVerifyLearnerConnectionRequest } from './src/verifyLearnerConnectionEndpoint.js';
+import { handleJoinWithStudentCode, handleConfirmStudentJoin } from './src/studentJoin/studentJoinEndpoints.js';
 
 if (getApps().length === 0) {
   initializeApp();
@@ -220,6 +221,47 @@ export const verifyLearnerConnection = onRequest({ cors: false, invoker: 'public
     authorizationHeader: req.get('Authorization'),
     body: await readJsonBody(req),
     deps: { adminDb: getFirestore() },
+  });
+  res.status(httpStatus).json(body);
+});
+
+// -----------------------------------------------------------------------
+// Student Join (see docs/architecture/CLASSROOM_READ_SECURITY_REMEDIATION.md
+// and src/studentJoin/studentJoinEndpoints.js's own header comment) —
+// replaces the fresh-join device's former direct, unauthenticated
+// `classrooms/{id}` read with two narrow Cloud Functions, mirroring the
+// exact onRequest/CORS/rate-limit shape `startDeviceSignIn`/
+// `pollDeviceSignIn`/`approveDeviceSignIn` already establish above.
+// -----------------------------------------------------------------------
+
+/** Step 1 — public; a brand-new student device has no identity yet. IP-rate-limited (see src/studentJoin/config.js). */
+export const joinWithStudentCode = onRequest({ cors: false, invoker: 'public' }, async (req, res) => {
+  applyCorsIfAllowed(req, res);
+  if (req.method === 'OPTIONS') return sendCorsPreflight(req, res, { methods: 'POST' });
+  if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'method_not_allowed' });
+
+  const { httpStatus, body } = await handleJoinWithStudentCode({
+    body: await readJsonBody(req),
+    clientKey: getClientKey(req),
+    deps: { adminDb: getFirestore(), now: () => Date.now() },
+  });
+  res.status(httpStatus).json(body);
+});
+
+/** Step 2 — the device's own just-established Firebase Anonymous Auth ID token (see services/studentAuthService.js's client sequencing fix) confirms its roster-name pick. Uid-rate-limited. */
+export const confirmStudentJoin = onRequest({ cors: false, invoker: 'public' }, async (req, res) => {
+  applyCorsIfAllowed(req, res);
+  if (req.method === 'OPTIONS') return sendCorsPreflight(req, res, { methods: 'POST' });
+  if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'method_not_allowed' });
+
+  const { httpStatus, body } = await handleConfirmStudentJoin({
+    authorizationHeader: req.get('Authorization'),
+    body: await readJsonBody(req),
+    deps: {
+      adminDb: getFirestore(),
+      now: () => Date.now(),
+      verifyIdToken: (idToken) => getAuth().verifyIdToken(idToken).then((decoded) => decoded.uid),
+    },
   });
   res.status(httpStatus).json(body);
 });

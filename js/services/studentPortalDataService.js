@@ -91,13 +91,27 @@ let unsubscribeFromReadState = null;
  * directly, mirroring how the teacher side's own onChange callback
  * already triggers a renderRoute() re-run on every classroom update.
  */
-export function startClassroomSubscription(classroomId, onUpdate) {
+export async function startClassroomSubscription(classroomId, studentId, onUpdate) {
   onLiveUpdateCallback = onUpdate;
 
   if (subscribedClassroomId === classroomId) return Promise.resolve();
 
   stopClassroomSubscription();
   subscribedClassroomId = classroomId;
+
+  // REMEDIATED (see docs/architecture/CLASSROOM_READ_SECURITY_REMEDIATION.md
+  // and workspaceService.getClassroomOnceAsStudent()'s own "IMPORTANT
+  // CAVEAT" comment): under the studentSessionLinks-based `get` rule,
+  // this subscription only succeeds if this exact student's own
+  // per-slot anonymous Auth uid is genuinely on the wire — which
+  // requires reading through that slot's own Firestore instance, never
+  // the default-app one workspaceService.subscribeToClassroom() uses.
+  // `studentId` must already be an APPROVED profile on this device by
+  // the time this is called (see main.js's own caller — only reached
+  // from StudentDeviceFlow's onResolved(), after addApprovedProfile()
+  // has already run) so getSlotForStudent() always resolves to a real
+  // slot here, never null.
+  const slotIndex = studentDeviceService.getSlotForStudent(studentId);
 
   // Started alongside the classroom subscription below, not awaited by
   // it — a student's own read state has nothing to do with whether the
@@ -114,9 +128,16 @@ export function startClassroomSubscription(classroomId, onUpdate) {
     (error) => console.error('[studentPortalDataService] Read-state subscription failed:', error)
   );
 
-  return new Promise((resolve) => {
-    let isFirstSnapshot = true;
-    unsubscribeFromLiveClassroom = repository.subscribeToClassroom(classroomId, (classroomData) => {
+  let isFirstSnapshot = true;
+  let resolveFirstSnapshot;
+  const firstSnapshotArrived = new Promise((resolve) => {
+    resolveFirstSnapshot = resolve;
+  });
+
+  unsubscribeFromLiveClassroom = await workspaceService.subscribeToClassroomAsStudent(
+    classroomId,
+    slotIndex,
+    (classroomData) => {
       // TEMPORARY DIAGNOSTIC — investigating why a just-submitted LSRW
       // goal's own "Submitted" state reverts to an empty entry form in
       // the real browser. This is the one spot in the whole render
@@ -148,13 +169,16 @@ export function startClassroomSubscription(classroomId, onUpdate) {
       liveClassroom = classroomData;
       if (isFirstSnapshot) {
         isFirstSnapshot = false;
-        resolve();
+        resolveFirstSnapshot();
       } else {
         console.log('[LSRW-DIAG] startClassroomSubscription() calling onLiveUpdateCallback() — this triggers renderRoute(..., "student-portal-live-update")', { timestamp: Date.now() });
         onLiveUpdateCallback?.();
       }
-    });
-  });
+    },
+    (error) => console.error('[studentPortalDataService] Classroom subscription failed:', error)
+  );
+
+  return firstSnapshotArrived;
 }
 
 /** Tears down the live subscription entirely — called when leaving the Student Portal (back to landing) or switching to a different device profile, so no listener keeps firing after nothing is looking at it. */
@@ -200,10 +224,21 @@ export async function loadCurrentStudentAndClassroom(profile = studentDeviceServ
   const isActiveProfile =
     activeProfile && activeProfile.classroomId === profile.classroomId && activeProfile.studentId === profile.studentId;
 
-  const classroom =
-    isActiveProfile && subscribedClassroomId === profile.classroomId
-      ? liveClassroom
-      : await workspaceService.getClassroomOnce(profile.classroomId);
+  let classroom;
+  if (isActiveProfile && subscribedClassroomId === profile.classroomId) {
+    classroom = liveClassroom;
+  } else {
+    // REMEDIATED (see docs/architecture/CLASSROOM_READ_SECURITY_REMEDIATION.md):
+    // a genuine student read — including THIS validation read, which
+    // runs for a profile that isn't the live-subscribed one yet (e.g.
+    // StudentDeviceFlow.js's own startup validation of a resuming
+    // profile) — must go through that profile's own per-slot Firestore
+    // instance so its anonymous uid is actually on the wire for
+    // firestore.rules' own studentSessionLinks check. See
+    // workspaceService.getClassroomOnceAsStudent()'s own comment.
+    const slotIndex = studentDeviceService.getSlotForStudent(profile.studentId);
+    classroom = slotIndex === null ? null : await workspaceService.getClassroomOnceAsStudent(profile.classroomId, slotIndex);
+  }
   if (!classroom) return null;
 
   const found = studentService.findStudentInClassroom(classroom, profile.studentId);
@@ -662,7 +697,13 @@ export async function getPublicProfileForStudent(studentId) {
   const activeProfile = studentDeviceService.getActiveProfile();
   if (!activeProfile) return null;
 
-  const classroom = subscribedClassroomId === activeProfile.classroomId ? liveClassroom : await workspaceService.getClassroomOnce(activeProfile.classroomId);
+  let classroom;
+  if (subscribedClassroomId === activeProfile.classroomId) {
+    classroom = liveClassroom;
+  } else {
+    const slotIndex = studentDeviceService.getSlotForStudent(activeProfile.studentId);
+    classroom = slotIndex === null ? null : await workspaceService.getClassroomOnceAsStudent(activeProfile.classroomId, slotIndex);
+  }
   if (!classroom) return null;
 
   const found = studentService.findStudentInClassroom(classroom, studentId);

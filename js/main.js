@@ -938,7 +938,7 @@ function renderRoute(route, reason = 'unspecified') {
 
     renderStudentDeviceFlow(appContainer, {
       onResolved: async (studentRef) => {
-        await studentPortalDataService.startClassroomSubscription(studentRef.classroomId, () => {
+        await studentPortalDataService.startClassroomSubscription(studentRef.classroomId, studentRef.studentId, () => {
           renderRoute(router.getCurrentRoute(), 'student-portal-live-update');
         });
         renderStudentPortalMain(route);

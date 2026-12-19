@@ -46,31 +46,76 @@
  */
 
 import * as studentDeviceService from '../../../services/studentDeviceService.js';
-import * as workspaceService from '../../../services/workspaceService.js';
+import * as studentAuthService from '../../../services/studentAuthService.js';
+import * as studentJoinService from '../../../services/studentJoinService.js';
 import { loadCurrentStudentAndClassroom } from '../../../services/studentPortalDataService.js';
 import { renderStudentJoinClassroomView } from './StudentJoinClassroomView.js';
 import { renderStudentRosterPickerView } from './StudentRosterPickerView.js';
 
-/** The fresh-device join path — also reused for stale-session recovery, so a recovered device rejoins exactly the same way a brand-new one would, just with an explanatory message attached. */
+/**
+ * The fresh-device join path — also reused for stale-session recovery,
+ * so a recovered device rejoins exactly the same way a brand-new one
+ * would, just with an explanatory message attached.
+ *
+ * REMEDIATED sequencing (see
+ * docs/architecture/CLASSROOM_READ_SECURITY_REMEDIATION.md): a fresh
+ * device's first-ever profile always lands in slot 0 (studentDeviceService's
+ * own "smallest unused slot" rule — this branch only ever runs with
+ * zero existing approved profiles, so slot 0 is guaranteed free). This
+ * device's own slot-0 Firebase Anonymous Auth identity is now
+ * established right after the join code resolves — BEFORE a roster
+ * name is even picked — so a real ID token already exists by the time
+ * confirmStudentJoin() needs one. Previously, anonymous sign-in
+ * happened much later (lazily, the first time some unrelated
+ * student-portal service needed it); this is the one piece of this
+ * flow that moved earlier, everything else about the roster-picker UX
+ * is unchanged.
+ */
 function renderFreshJoinFlow(container, { onResolved, message }) {
+  const FRESH_DEVICE_SLOT = 0;
+
   renderStudentJoinClassroomView(container, {
     message,
-    onClassroomResolved: (classroom) => {
-      const allStudents = classroom.teams.flatMap((team) => team.students);
+    onClassroomResolved: async ({ classroomId, rosterNames }) => {
+      // Established now, not at write time — see this function's own
+      // header comment.
+      await studentAuthService.ensureAnonymousSignIn(FRESH_DEVICE_SLOT);
+
       renderStudentRosterPickerView(container, {
-        students: allStudents.map((student) => ({
-          classroomId: classroom.id,
-          studentId: student.id,
-          studentName: student.name,
+        students: rosterNames.map((student) => ({
+          classroomId,
+          studentId: student.studentId,
+          studentName: student.studentName,
         })),
         onSelect: async (studentRef) => {
+          const idToken = await studentAuthService.getIdTokenForSlot(FRESH_DEVICE_SLOT);
+          const confirmResult = await studentJoinService.confirmStudentJoin({
+            classroomId: studentRef.classroomId,
+            studentId: studentRef.studentId,
+            idToken,
+          });
+          if (!confirmResult.ok) {
+            // The roster this device just saw came from a real server
+            // read moments ago — a failure here means something
+            // changed server-side in between (student removed, code
+            // revoked) or a transient error. Re-render the same join
+            // flow from the top rather than silently getting stuck.
+            renderFreshJoinFlow(container, {
+              onResolved,
+              message: "That didn't work — please try again.",
+            });
+            return;
+          }
+
           // Always succeeds here — this branch only runs for a fresh
           // (or freshly-recovered) device with zero valid approved
           // profiles, the one case that needs no PIN. See this file's
-          // header comment.
+          // header comment. hasJoinedPortal is already set server-side
+          // by confirmStudentJoin() above (see
+          // functions/src/studentJoin/studentJoinRepository.js) — no
+          // separate client write for it exists any more.
           studentDeviceService.addApprovedProfile(studentRef);
           studentDeviceService.setActiveProfile(studentRef);
-          await workspaceService.markStudentJoinedPortal(studentRef.classroomId, studentRef.studentId);
           onResolved(studentRef);
         },
       });
