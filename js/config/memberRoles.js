@@ -63,8 +63,12 @@ export const PERMISSIONS = Object.freeze({
   IMPORT_ROSTER: 'import_roster',
   EDIT_STUDENTS: 'edit_students',
   EDIT_GROUPS: 'edit_groups',
-  // Classroom Name/Description edit (the header's "Edit Classroom
-  // Details" overflow action — see
+  // Classroom Name/Description edit — two entry points, one shared
+  // modal: the in-classroom header's own "Edit Classroom Details"
+  // overflow action (ui/views/DashboardView.js) and the "My
+  // Classrooms" dashboard card's own ⋯ menu action
+  // (ui/components/ClassroomCard.js, wired in js/main.js's
+  // handleEditClassroomDetailsFromHome()) — see
   // ui/components/EditClassroomDetailsModal.js). Deliberately its own
   // permission rather than reusing EDIT_STUDENTS/EDIT_GROUPS — editing
   // the classroom's own identity fields is a distinct capability from
@@ -77,6 +81,12 @@ export const PERMISSIONS = Object.freeze({
   REMOVE_TEACHER: 'remove_teacher',
   TRANSFER_OWNERSHIP: 'transfer_ownership', // future
   DELETE_CLASSROOM: 'delete_classroom',
+  // Notebook Tracker badge awarding (Organization / Punctuation Champion
+  // manual awards on review completion; Readiness Champion's automatic
+  // award, teacher override, and revocation — see
+  // services/notebookBadgeAwardService.js) — granted to OWNER/TEACHER
+  // only, same scope as AWARD_POINTS above, never VIEWER/STUDENT/PARENT.
+  AWARD_NOTEBOOK_BADGE: 'award_notebook_badge',
   // Lesson Planning & Review — granted to every classroom TEACHER, and
   // (Programme Manager Weekly Plan Review) to PROGRAM_MANAGER too. Both
   // are still exactly "same-classroom member" in scope — see
@@ -131,6 +141,7 @@ export const ROLE_PERMISSIONS = Object.freeze({
     PERMISSIONS.REMOVE_TEACHER,
     PERMISSIONS.TRANSFER_OWNERSHIP,
     PERMISSIONS.DELETE_CLASSROOM,
+    PERMISSIONS.AWARD_NOTEBOOK_BADGE,
     PERMISSIONS.REVIEW_LESSON_PLAN,
     PERMISSIONS.APPROVE_LESSON_PLAN,
     PERMISSIONS.REVIEW_WEEKLY_PLAN,
@@ -148,6 +159,7 @@ export const ROLE_PERMISSIONS = Object.freeze({
     PERMISSIONS.EDIT_CLASSROOM_DETAILS,
     PERMISSIONS.MARK_ATTENDANCE,
     PERMISSIONS.CREATE_LEARNING_ACTIVITY,
+    PERMISSIONS.AWARD_NOTEBOOK_BADGE,
     PERMISSIONS.REVIEW_LESSON_PLAN,
     PERMISSIONS.APPROVE_LESSON_PLAN,
     PERMISSIONS.REVIEW_WEEKLY_PLAN,

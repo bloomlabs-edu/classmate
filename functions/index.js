@@ -51,6 +51,9 @@ import {
 } from './src/deviceSignIn/deviceSignInEndpoints.js';
 import { handleVerifyLearnerConnectionRequest } from './src/verifyLearnerConnectionEndpoint.js';
 import { handleJoinWithStudentCode, handleConfirmStudentJoin } from './src/studentJoin/studentJoinEndpoints.js';
+import { handleGetNotebookObligationsForLearnerRequest } from './src/getNotebookObligationsForLearnerEndpoint.js';
+import { handleGetClassroomRosterForLearnerRequest } from './src/getClassroomRosterForLearnerEndpoint.js';
+import { handleActivateLearnerConnectionRequest } from './src/activateLearnerConnectionEndpoint.js';
 
 if (getApps().length === 0) {
   initializeApp();
@@ -260,6 +263,118 @@ export const confirmStudentJoin = onRequest({ cors: false, invoker: 'public' }, 
     deps: {
       adminDb: getFirestore(),
       now: () => Date.now(),
+      verifyIdToken: (idToken) => getAuth().verifyIdToken(idToken).then((decoded) => decoded.uid),
+    },
+  });
+  res.status(httpStatus).json(body);
+});
+
+// -----------------------------------------------------------------------
+// Notebook Obligations — read-only endpoint Learning Hub calls to show a
+// learner their own outstanding notebook work. See
+// docs/architecture/NOTEBOOK_OBLIGATIONS_ENDPOINT.md for the full
+// security design. Same trust boundary as verifyLearnerConnection
+// above: `invoker: 'public'` because the real security gate is the
+// Learning Hub ID token + ownership check inside
+// handleGetNotebookObligationsForLearnerRequest, not IAM allowlisting —
+// Cloud Run/Functions IAM has no notion of "a valid Learning Hub user,"
+// only "a valid Google Cloud caller identity," which Learning Hub's
+// backend does not have one of to present. No CORS handling — this is a
+// server-to-server call from Learning Hub's own backend, never a
+// browser directly.
+//
+// `Cache-Control: private, no-store` on every response, success or
+// failure: this endpoint's entire response can contain a real learner's
+// notebook status data, and must never be cached by any intermediary or
+// the caller's own HTTP stack.
+//
+// Deliberately NO `serviceAccount` override, matching verifyLearnerConnection
+// above — this function reads ClassMate's own Firestore
+// (learnerClassroomRelationships, classrooms) with the project's normal
+// default runtime identity; the cross-project ownership check inside
+// learnerProfileOwnership.js uses its own separate, narrowly-scoped
+// impersonated identity for that one outbound call only (see that
+// file's own header comment).
+//
+// Never logs req.body, the Authorization header, or the response body —
+// this repo's existing handlers already avoid logging any request
+// content; this endpoint adds no logging of its own.
+//
+// CHECKPOINT-AWARE as of this change: see
+// functions/src/getNotebookObligationsForLearnerEndpoint.js's own
+// header comment for the response shape change (obligations:[] ->
+// status:{summary, items}) this now returns.
+// -----------------------------------------------------------------------
+export const getNotebookObligationsForLearner = onRequest({ cors: false, invoker: 'public' }, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'method_not_allowed' });
+
+  const { httpStatus, body } = await handleGetNotebookObligationsForLearnerRequest({
+    authorizationHeader: req.get('Authorization'),
+    body: await readJsonBody(req),
+    deps: { adminDb: getFirestore() },
+  });
+  res.status(httpStatus).json(body);
+});
+
+// -----------------------------------------------------------------------
+// Classroom Roster for Learner — LEARNER SELF-IDENTITY CLAIM (see
+// docs/architecture/LEARNER_SELF_IDENTITY_CLAIM.md): read-only endpoint
+// Learning Hub calls right after resolving a classroom code, so a
+// learner can pick their own name off the real roster instead of
+// waiting for a blind teacher review. Same trust boundary as
+// verifyLearnerConnection/getNotebookObligationsForLearner above —
+// `invoker: 'public'` because the real security gate is the Learning
+// Hub ID token check inside handleGetClassroomRosterForLearnerRequest,
+// not IAM allowlisting. No learnerProfileId/ownership check needed —
+// this is a pure, code-gated roster read, implicating no specific
+// learner's own data (see that handler's own header comment).
+// -----------------------------------------------------------------------
+export const getClassroomRosterForLearner = onRequest({ cors: false, invoker: 'public' }, async (req, res) => {
+  if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'method_not_allowed' });
+
+  const { httpStatus, body } = await handleGetClassroomRosterForLearnerRequest({
+    authorizationHeader: req.get('Authorization'),
+    body: await readJsonBody(req),
+    deps: { adminDb: getFirestore() },
+  });
+  res.status(httpStatus).json(body);
+});
+
+// -----------------------------------------------------------------------
+// Activate Learner Connection — single-code Join a Classroom (product
+// decision): a classroom's own teacher, reviewing the pending-request
+// queue in ui/views/ConnectLearningHubView.js, calls this directly to
+// activate a pending request once they've picked the real roster
+// student it belongs to — no second, learner-facing code is generated
+// or transmitted anywhere in this path. See
+// functions/src/learnerVerification/activateLearnerConnection.js's own
+// header comment for why this does not weaken the bridge's own
+// documented invariant (ACTIVE is reachable only via Admin SDK — this
+// IS an Admin SDK operation, just authorized by a verified teacher
+// identity instead of a redemption code).
+//
+// Reached directly by the TEACHER's own ClassMate browser (same
+// project, not cross-project) — manual CORS via applyCorsIfAllowed(),
+// the same pattern getDeviceSignInRequestInfo/approveDeviceSignIn/
+// denyDeviceSignIn above already use for this exact reason (a known,
+// fixed ClassMate origin, echoed back only if it matches
+// getAllowedOrigins() — never a wildcard).
+//
+// The old code-based path (createStudentVerificationCodeForStudent(),
+// verifyStudentCode(), studentVerificationCodes) is untouched by this
+// addition — nothing here modifies, revokes, or disables it.
+// -----------------------------------------------------------------------
+export const activateLearnerConnection = onRequest({ cors: false, invoker: 'public' }, async (req, res) => {
+  applyCorsIfAllowed(req, res);
+  if (req.method === 'OPTIONS') return sendCorsPreflight(req, res, { methods: 'POST' });
+  if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'method_not_allowed' });
+
+  const { httpStatus, body } = await handleActivateLearnerConnectionRequest({
+    authorizationHeader: req.get('Authorization'),
+    body: await readJsonBody(req),
+    deps: {
+      adminDb: getFirestore(),
       verifyIdToken: (idToken) => getAuth().verifyIdToken(idToken).then((decoded) => decoded.uid),
     },
   });

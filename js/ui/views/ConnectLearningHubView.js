@@ -7,9 +7,9 @@
  * Learning Hub" tile on ui/views/StudentAccessView.js's own Classroom
  * Access bento grid, as its own route (`connectLearningHub` — see
  * ui/router.js) rather than a section of that view, since this screen
- * needs real async Firestore reads (the classroom's own invitation,
- * and the pending-request queue) that StudentAccessView's synchronous,
- * already-loaded-`classroom`-object render was never built to perform.
+ * needs a real async Firestore read (the pending-request queue) that
+ * StudentAccessView's synchronous, already-loaded-`classroom`-object
+ * render was never built to perform.
  *
  * Three things this screen deliberately does NOT do, each one a direct
  * requirement from the architecture doc / this feature's own review:
@@ -38,23 +38,42 @@
  * top of the existing `learnerClassroomRelationships` bridge, not a
  * Student Mode join flow.
  *
- * The verification-code-issuance security binding (a code is only ever
- * redeemable by the exact learnerProfileId whose pending request it
- * was generated against) is enforced server-side — see
- * repositories/firestoreLearnerConnectionRepository.js's own
- * createStudentVerificationCodeForStudent() and
- * server/learnerVerification/verifyLearnerConnection.js's own
- * verifyStudentCode() — not by anything in this file. This view simply
- * always passes the reviewed row's own `learnerProfileId` through.
+ * SINGLE-CODE JOIN A CLASSROOM (product decision): picking a roster
+ * student for a pending request activates the connection DIRECTLY —
+ * no verification code is generated, shown, or transmitted to the
+ * learner anywhere in this flow anymore. The activation itself is
+ * authorized server-side by this teacher's own verified ClassMate
+ * identity (functions/src/activateLearnerConnectionEndpoint.js ->
+ * functions/src/learnerVerification/activateLearnerConnection.js) —
+ * not by anything in this file. This view simply always passes the
+ * reviewed row's own `learnerProfileId` and the picked `studentId`
+ * through; the server independently re-verifies this teacher is a
+ * real member of this exact classroom and that the student is really
+ * on its live roster before ever writing anything.
+ *
+ * The OLDER code-based path (createStudentVerificationCodeForStudent(),
+ * verifyStudentCode(), the studentVerificationCodes collection) still
+ * exists, untouched, as infrastructure — this view just no longer
+ * calls it. See services/learnerConnectionActivationService.js's own
+ * header comment for the full "why" behind this change.
+ *
+ * UNIFIED CLASSROOM CODE (product decision): this view no longer
+ * generates its own, separate "connection code" — classroomInvitationCodes
+ * is legacy, read-only infrastructure now (still honored server-side,
+ * see functions/src/learnerVerification/verifyLearnerConnection.js's own
+ * resolveInvitationClassroomId()). Learners connect using the exact same
+ * `classroom.classroomStudentJoinCode` StudentAccessView.js's single
+ * "Invite Students" tile already displays for ClassMate Student Mode —
+ * this screen only ever echoes that same value, read-only, never
+ * generates a second one.
  */
 
 import {
-  createClassroomInvitationForClassroom,
-  listClassroomInvitations,
   listRelationshipsForClassroom,
-  createStudentVerificationCodeForStudent,
   rejectRelationship,
 } from '../../repositories/firestoreLearnerConnectionRepository.js';
+import { activateLearnerConnection } from '../../services/learnerConnectionActivationService.js';
+import { getIdToken } from '../../services/authService.js';
 import { buildRelationshipId } from '../../models/LearnerConnection.js';
 import {
   statusLabel,
@@ -80,14 +99,11 @@ const GENERIC_ACTION_ERROR = "Something went wrong. Try again.";
 
 export function renderConnectLearningHubView(container, { classroom, currentUser, onBack }) {
   let loadError = null;
-  let invitation = null; // the classroom's one active invitation, or null
   let relationships = null; // null = still loading
   let expandedRelationshipId = null;
   let selectedStudentId = null; // roster-picker draft for the currently expanded row only
-  let issuedCode = null; // { relationshipId, rawCode, expiresAt } — transient, in-memory only; never persisted, never re-shown once the row changes
   let actionError = null;
   let isSubmittingAction = false;
-  let isGeneratingInvitation = false;
   let notifiedPendingThisSession = false;
 
   const allRosterStudents = classroom.teams.flatMap((team) => team.students.map((student) => ({ student, team })));
@@ -98,42 +114,30 @@ export function renderConnectLearningHubView(container, { classroom, currentUser
       {
         classroom,
         loadError,
-        invitation,
         relationships,
         expandedRelationshipId,
         selectedStudentId,
-        issuedCode,
         actionError,
         isSubmittingAction,
-        isGeneratingInvitation,
         allRosterStudents,
       },
       {
         onBack,
-        onGenerateInvitation: async () => {
-          isGeneratingInvitation = true;
-          actionError = null;
-          rerender();
-          try {
-            const created = await createClassroomInvitationForClassroom(classroom.id, currentUser?.uid);
-            invitation = { id: created.invitationId, classroomId: classroom.id, code: created.code, status: 'active' };
-          } catch (error) {
-            console.error('[ConnectLearningHubView] Failed to generate a connection code:', error);
-            actionError = GENERIC_ACTION_ERROR;
-          }
-          isGeneratingInvitation = false;
-          rerender();
-        },
         onToggleRow: (relationshipId) => {
-          expandedRelationshipId = expandedRelationshipId === relationshipId ? null : relationshipId;
-          // A fresh expand/collapse always clears any in-progress
-          // picker selection and, critically, any issued code still
-          // showing — the raw code must never be re-displayable once
-          // this row's own review session ends (see this file's own
-          // header comment, and models/LearnerConnection.js's own
-          // createStudentVerificationCode() comment on why).
-          selectedStudentId = null;
-          issuedCode = null;
+          const wasExpanded = expandedRelationshipId === relationshipId;
+          expandedRelationshipId = wasExpanded ? null : relationshipId;
+          // A fresh expand/collapse always clears any in-progress picker
+          // selection — this row's own review session has ended. EXCEPT
+          // when the learner already made their own claim (LEARNER
+          // SELF-IDENTITY CLAIM — see docs/architecture/
+          // LEARNER_SELF_IDENTITY_CLAIM.md): the picker opens pre-filled
+          // with their claimed student, turning "Confirm match" into a
+          // single tap for the common case — the teacher can still pick
+          // someone else, this is never the source of truth for the
+          // actual write, only a starting point.
+          const justExpanded = !wasExpanded && expandedRelationshipId;
+          const expandedRelationship = justExpanded ? (relationships || []).find((r) => buildRelationshipId(r.learnerProfileId, r.classroomId) === expandedRelationshipId) : null;
+          selectedStudentId = expandedRelationship?.claimedByLearner ? expandedRelationship.studentId : null;
           actionError = null;
           rerender();
         },
@@ -141,25 +145,31 @@ export function renderConnectLearningHubView(container, { classroom, currentUser
           selectedStudentId = studentId;
           rerender();
         },
-        onGenerateVerificationCode: async (relationship) => {
+        onActivateConnection: async (relationship) => {
           if (!selectedStudentId) return;
           isSubmittingAction = true;
           actionError = null;
           rerender();
           try {
-            const result = await createStudentVerificationCodeForStudent(
-              classroom.id,
-              selectedStudentId,
-              currentUser?.uid,
-              relationship.learnerProfileId
-            );
-            issuedCode = {
-              relationshipId: buildRelationshipId(relationship.learnerProfileId, relationship.classroomId),
-              rawCode: result.rawCode,
-              expiresAt: result.expiresAt,
-            };
+            const idToken = await getIdToken();
+            const result = await activateLearnerConnection(idToken, {
+              classroomId: classroom.id,
+              learnerProfileId: relationship.learnerProfileId,
+              studentId: selectedStudentId,
+            });
+            if (!result.ok) {
+              console.error('[ConnectLearningHubView] Failed to activate this connection:', result.reason);
+              actionError = result.reason === 'student_already_linked'
+                ? 'This student is already connected to a different Learning Hub account. Pick a different student, or resolve the other connection first.'
+                : GENERIC_ACTION_ERROR;
+            } else {
+              showToast('Connection confirmed.');
+              expandedRelationshipId = null;
+              selectedStudentId = null;
+              await refetchRelationships();
+            }
           } catch (error) {
-            console.error('[ConnectLearningHubView] Failed to generate a verification code:', error);
+            console.error('[ConnectLearningHubView] Failed to activate this connection:', error);
             actionError = GENERIC_ACTION_ERROR;
           }
           isSubmittingAction = false;
@@ -178,7 +188,6 @@ export function renderConnectLearningHubView(container, { classroom, currentUser
             showToast('Request rejected.');
             expandedRelationshipId = null;
             selectedStudentId = null;
-            issuedCode = null;
             await refetchRelationships();
           } catch (error) {
             console.error('[ConnectLearningHubView] Failed to reject this request:', error);
@@ -246,16 +255,15 @@ export function renderConnectLearningHubView(container, { classroom, currentUser
 
   rerender();
 
-  Promise.all([listClassroomInvitations(classroom.id), listRelationshipsForClassroom(classroom.id)])
-    .then(([invitations, rels]) => {
-      invitation = invitations.find((inv) => inv.status === 'active') || null;
+  listRelationshipsForClassroom(classroom.id)
+    .then((rels) => {
       relationships = rels;
       maybeNotifyPendingRequests();
       rerender();
     })
     .catch((error) => {
       console.error('[ConnectLearningHubView] Failed to load:', error);
-      loadError = "Couldn't load Connect Learning Hub. Check your connection and try again.";
+      loadError = "Couldn't load Learning Hub Requests. Check your connection and try again.";
       rerender();
     });
 }
@@ -277,7 +285,7 @@ function renderConnectLearningHub(container, state, handlers) {
   titleBlock.className = 'tracker-header__title-block';
   const title = document.createElement('h1');
   title.className = 'tracker-header__title';
-  title.textContent = 'Connect Learning Hub';
+  title.textContent = 'Learning Hub Requests';
   const subtitle = document.createElement('p');
   subtitle.className = 'tracker-header__subtitle';
   subtitle.textContent = getDisplayName(state.classroom);
@@ -308,7 +316,7 @@ function renderConnectLearningHub(container, state, handlers) {
     return;
   }
 
-  content.appendChild(renderInvitationSection(state, handlers));
+  content.appendChild(renderInvitationSection(state));
 
   if (state.actionError) {
     const error = document.createElement('p');
@@ -324,50 +332,51 @@ function renderConnectLearningHub(container, state, handlers) {
 }
 
 /**
- * The classroom-wide invitation code — the first half of the bridge
- * (architecture doc §4): identifies this classroom only, never a
- * student, and is meant to be shared with the whole class the same way
- * the existing "Invite Students" code is. Reuses the exact
- * `.invite-students-card__code` display and copyText() helper every
- * other Classroom Access tile already uses — deliberately NOT the
- * "read this aloud" instruction, which only applies to the
- * student-specific verification code below (see renderIssuedCode()).
+ * UNIFIED CLASSROOM CODE (product decision): the SAME code
+ * StudentAccessView.js's "Invite Students" tile already shows for
+ * ClassMate Student Mode — never a second, Learning-Hub-only code.
+ * Read-only echo of `classroom.classroomStudentJoinCode`; this view
+ * never generates one. If a classroom genuinely has none yet (only
+ * possible for a classroom that predates this code existing at all —
+ * see classroomService.createEmptyClassroom()'s own
+ * ensureStudentJoinCode() call for every classroom created since), the
+ * teacher is sent to Classroom Access, the one place that code is ever
+ * generated, rather than duplicating that generation flow here.
  */
-function renderInvitationSection(state, handlers) {
+function renderInvitationSection(state) {
   const section = document.createElement('div');
   section.className = 'connect-learning-hub__section';
 
   const heading = document.createElement('h2');
   heading.className = 'connect-learning-hub__section-heading';
-  heading.textContent = 'Classroom connection code';
+  heading.textContent = 'Your classroom code';
   section.appendChild(heading);
 
   const description = document.createElement('p');
   description.className = 'connect-learning-hub__description';
-  description.textContent = 'Share this with your class so learners can connect their Learning Hub account to this classroom. On its own, this code identifies your classroom only — it never grants access to a specific student.';
+  description.textContent = 'The same code you already share for ClassMate also connects a learner’s Learning Hub account to this classroom — there is nothing separate to generate or hand out.';
   section.appendChild(description);
 
-  if (!state.invitation) {
-    const generateButton = document.createElement('button');
-    generateButton.type = 'button';
-    generateButton.className = 'btn btn--primary';
-    generateButton.textContent = state.isGeneratingInvitation ? 'Generating…' : 'Generate connection code';
-    generateButton.disabled = state.isGeneratingInvitation;
-    generateButton.addEventListener('click', handlers.onGenerateInvitation);
-    section.appendChild(generateButton);
+  const code = state.classroom.classroomStudentJoinCode;
+
+  if (!code) {
+    const missingCodeNote = document.createElement('p');
+    missingCodeNote.className = 'connect-learning-hub__description';
+    missingCodeNote.textContent = 'This classroom doesn’t have a classroom code yet — generate one from Classroom Access first.';
+    section.appendChild(missingCodeNote);
     return section;
   }
 
   const codeDisplay = document.createElement('div');
   codeDisplay.className = 'invite-students-card__code';
-  codeDisplay.textContent = state.invitation.code;
+  codeDisplay.textContent = code;
   section.appendChild(codeDisplay);
 
   const copyButton = document.createElement('button');
   copyButton.type = 'button';
   copyButton.className = 'btn btn--ghost';
   copyButton.textContent = 'Copy Code';
-  copyButton.addEventListener('click', () => copyText(state.invitation.code, 'Connection code copied to clipboard'));
+  copyButton.addEventListener('click', () => copyText(code, 'Classroom code copied to clipboard'));
   section.appendChild(copyButton);
 
   return section;
@@ -507,14 +516,17 @@ function renderPendingRowDetail(relationship, state, handlers) {
   const detail = document.createElement('div');
   detail.className = 'connect-learning-hub__row-detail';
 
-  if (state.issuedCode) {
-    detail.appendChild(renderIssuedCode(state.issuedCode));
-    return detail;
-  }
+  const claimedEntry = relationship.claimedByLearner
+    ? state.allRosterStudents.find(({ student }) => student.id === relationship.studentId)
+    : null;
 
   const explanation = document.createElement('p');
   explanation.className = 'connect-learning-hub__row-detail-explanation';
-  explanation.textContent = "We can't automatically match this Learning Hub learner to a student in your classroom. Select the student this request belongs to.";
+  explanation.textContent = claimedEntry
+    ? `This learner selected their own name when joining. Confirm it's ${claimedEntry.student.name}, or pick someone else below.`
+    : relationship.claimedByLearner
+      ? "This learner selected a name when joining, but that student is no longer on your live roster. Select the correct student below."
+      : "We can't automatically match this Learning Hub learner to a student in your classroom. Select the student this request belongs to.";
   detail.appendChild(explanation);
 
   const rosterOptions = buildRosterOptions(state.allRosterStudents);
@@ -539,13 +551,13 @@ function renderPendingRowDetail(relationship, state, handlers) {
   const actions = document.createElement('div');
   actions.className = 'connect-learning-hub__row-actions';
 
-  const generateButton = document.createElement('button');
-  generateButton.type = 'button';
-  generateButton.className = 'btn btn--primary';
-  generateButton.textContent = state.isSubmittingAction ? 'Generating…' : 'Generate verification code';
-  generateButton.disabled = !state.selectedStudentId || state.isSubmittingAction;
-  generateButton.addEventListener('click', () => handlers.onGenerateVerificationCode(relationship));
-  actions.appendChild(generateButton);
+  const confirmButton = document.createElement('button');
+  confirmButton.type = 'button';
+  confirmButton.className = 'btn btn--primary';
+  confirmButton.textContent = state.isSubmittingAction ? 'Confirming…' : 'Confirm match';
+  confirmButton.disabled = !state.selectedStudentId || state.isSubmittingAction;
+  confirmButton.addEventListener('click', () => handlers.onActivateConnection(relationship));
+  actions.appendChild(confirmButton);
 
   const rejectButton = document.createElement('button');
   rejectButton.type = 'button';
@@ -557,50 +569,4 @@ function renderPendingRowDetail(relationship, state, handlers) {
 
   detail.appendChild(actions);
   return detail;
-}
-
-/**
- * The one-time display of a freshly generated verification code.
- * Deliberately the only place this raw code is ever rendered — it was
- * never written to Firestore (only its SHA-256 hash was, as the
- * document's own id; see createStudentVerificationCodeForStudent()'s
- * own header comment) and this component holds it only in the calling
- * view's own transient, in-memory state, cleared the moment this row
- * is collapsed or another row is expanded (see onToggleRow() above).
- * Both required instructional lines (architecture review item 2/5-6)
- * render as real text, not a tooltip or icon-only hint, and a clear
- * heading precedes the code value itself for screen readers.
- */
-function renderIssuedCode(issuedCode) {
-  const wrapper = document.createElement('div');
-  wrapper.className = 'connect-learning-hub__issued-code';
-
-  const heading = document.createElement('h4');
-  heading.className = 'connect-learning-hub__issued-code-heading';
-  heading.textContent = 'Verification code';
-  wrapper.appendChild(heading);
-
-  const codeDisplay = document.createElement('div');
-  codeDisplay.className = 'invite-students-card__code';
-  codeDisplay.textContent = issuedCode.rawCode;
-  wrapper.appendChild(codeDisplay);
-
-  const copyButton = document.createElement('button');
-  copyButton.type = 'button';
-  copyButton.className = 'btn btn--ghost';
-  copyButton.textContent = 'Copy Code';
-  copyButton.addEventListener('click', () => copyText(issuedCode.rawCode, 'Verification code copied to clipboard'));
-  wrapper.appendChild(copyButton);
-
-  const explainer = document.createElement('p');
-  explainer.className = 'connect-learning-hub__description';
-  explainer.textContent = "Share this code directly with the learner or their family. They'll enter it in their own Learning Hub account to finish connecting — the request stays PENDING until they do; this code alone does not activate it.";
-  wrapper.appendChild(explainer);
-
-  const hint = document.createElement('p');
-  hint.className = 'connect-learning-hub__hint';
-  hint.textContent = "Read this aloud, don't transmit it.";
-  wrapper.appendChild(hint);
-
-  return wrapper;
 }

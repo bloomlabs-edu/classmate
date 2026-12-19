@@ -56,8 +56,12 @@
  */
 
 import * as checkpointService from '../../services/checkpointService.js';
-import * as recognitionService from '../../services/recognitionService.js';
 import * as notebookConfigService from '../../services/notebookConfigService.js';
+import * as notebookBadgeService from '../../services/notebookBadgeService.js';
+import * as notebookBadgeAwardService from '../../services/notebookBadgeAwardService.js';
+import * as notebookReadinessChampionService from '../../services/notebookReadinessChampionService.js';
+import * as notebookFoundingRecognitionService from '../../services/notebookFoundingRecognitionService.js';
+import * as recognitionService from '../../services/recognitionService.js';
 import * as workspaceService from '../../services/workspaceService.js';
 import * as workspaceCoordinator from '../../services/workspaceCoordinator.js';
 import * as notificationService from '../../services/notificationService.js';
@@ -68,6 +72,10 @@ import { createBackButton } from '../components/BackButton.js';
 import { createEmptyStateElement } from '../components/EmptyState.js';
 import { createIcon } from '../components/Icon.js';
 import { createOverflowMenu } from '../components/OverflowMenu.js';
+import { createBadge } from '../components/Badge.js';
+import { openAddBadgeTypeModal } from '../components/AddNotebookBadgeTypeModal.js';
+import { openAwardReviewBadgesModal } from '../components/AwardReviewBadgesModal.js';
+import { getScoreDisplay, getProgressSummary } from './NotebookStudentRowDisplay.js';
 
 /**
  * Cell status metadata — deliberately mirrors
@@ -233,6 +241,44 @@ export function renderNotebookCheckpointsView(container, { classroom, currentUse
     });
   }
 
+  /**
+   * The "evaluation prompt" — opened right after a review is marked
+   * 'complete' (never merely 'submitted'; see
+   * services/notebookBadgeAwardService.js's own header comment),
+   * wherever that transition happens (onQuickReview or onSaveCell
+   * below). Resolves each badge's own already-awarded state from the
+   * real, just-persisted record before opening, so re-opening this for
+   * an already-decided badge shows "Awarded ✓" rather than offering a
+   * duplicate award.
+   */
+  function openReviewCompletionBadgePrompt(checkpoint, student) {
+    const record = checkpointService.getRecordForStudent(checkpoint, student.id);
+    const badges = notebookBadgeAwardService.REVIEW_COMPLETION_BADGE_IDS.map((badgeTypeId) => {
+      const type = notebookBadgeService.getBadgeTypeById(currentClassroom, badgeTypeId);
+      return {
+        id: badgeTypeId,
+        name: type ? type.name : badgeTypeId,
+        alreadyAwarded: notebookBadgeAwardService.hasActiveBadgeAward(record, badgeTypeId),
+      };
+    });
+    openAwardReviewBadgesModal({
+      studentName: student.name,
+      checkpointTitle: checkpoint.title,
+      badges,
+      onAward: (badgeTypeId) => {
+        try {
+          notebookBadgeAwardService.awardReviewCompletionBadge(currentClassroom, checkpoint, student, badgeTypeId, currentUser?.uid);
+          persistClassroom();
+          updateCellAndColumn(checkpoint.id, student.id);
+          return true;
+        } catch (error) {
+          window.alert(error.message);
+          return false;
+        }
+      },
+    });
+  }
+
   const handlers = {
     onStartCreate: () => {
       editingCheckpointId = 'new';
@@ -248,7 +294,16 @@ export function renderNotebookCheckpointsView(container, { classroom, currentUse
     },
     onSaveCheckpoint: (fields) => {
       if (editingCheckpointId === 'new') {
-        checkpointService.createNewCheckpoint(currentClassroom, { subjectId, notebookTypeId, ...fields });
+        // Creating a checkpoint is the ONE Readiness Champion inspection
+        // event (2026-11-07 permanent per-inspection redesign): every
+        // student whose previously-assigned required checkpoints (this
+        // new one excluded) are all complete earns one permanent badge
+        // for this exact event. See notebookReadinessChampionService.js's
+        // own header comment. Editing an existing checkpoint (the branch
+        // below) is never an inspection event — a due-date change must
+        // never award or revoke anything.
+        const newCheckpoint = checkpointService.createNewCheckpoint(currentClassroom, { subjectId, notebookTypeId, ...fields });
+        notebookReadinessChampionService.inspectReadinessChampionOnNewCheckpoint(currentClassroom, newCheckpoint, currentUser?.uid);
       } else {
         const checkpoint = checkpointService.getCheckpointById(currentClassroom, editingCheckpointId);
         checkpointService.updateCheckpoint(checkpoint, fields);
@@ -261,6 +316,10 @@ export function renderNotebookCheckpointsView(container, { classroom, currentUse
     onDeleteCheckpoint: (checkpointId, title) => {
       const confirmed = window.confirm(`Delete "${title}"? This removes every student's own record for it too. This cannot be undone.`);
       if (!confirmed) return;
+      // Deletion never awards or revokes Readiness Champion — a
+      // permanent badge, once earned, is never reconsidered because a
+      // later structural change (including removing the very checkpoint
+      // that triggered it) occurred.
       checkpointService.deleteCheckpoint(currentClassroom, checkpointId);
       persistClassroom();
       refreshGrid(); // structural change (a column was removed)
@@ -282,26 +341,42 @@ export function renderNotebookCheckpointsView(container, { classroom, currentUse
     },
     onQuickMarkSubmitted: (checkpointId, studentId) => {
       const checkpoint = checkpointService.getCheckpointById(currentClassroom, checkpointId);
-      // THE ACTUAL FIX: routed through recognitionService.js so marking
-      // a checkpoint submitted also awards this student's one
-      // completion star for it — see that service's own
-      // recordNotebookCheckpointSubmission() header comment. Previously
-      // called checkpointService.setSubmission() directly, which never
-      // touched star state at all; this notebook's own checkpoints
-      // participated in no star-award path in this app whatsoever.
+      // Routed through recognitionService.js (WORK-0038) rather than
+      // calling checkpointService.setSubmission() directly — makes that
+      // exact same call, but Completion Star is no longer earned here
+      // at all (submission alone never awards it; see
+      // recordNotebookCheckpointReview() below for the real trigger).
       recognitionService.recordNotebookCheckpointSubmission(currentClassroom, checkpoint, studentId, {
         status: 'submitted',
         submittedDate: getTodayDateKey(),
       });
+      // A submission is never a Readiness Champion inspection event
+      // (2026-11-07 permanent per-inspection redesign) — it can only
+      // make a student eligible at the NEXT fresh checkpoint's own
+      // creation, never award anything itself. Completion Star is a
+      // genuinely separate mechanism, unaffected either way.
       persistClassroom();
       updateCellAndColumn(checkpointId, studentId); // one <td> + its column's stat boxes — no grid rebuild
     },
     onQuickReview: (checkpointId, studentId, status) => {
       const checkpoint = checkpointService.getCheckpointById(currentClassroom, checkpointId);
-      checkpointService.setReview(checkpoint, studentId, { status, reviewedDate: getTodayDateKey() });
+      // Routed through recognitionService.js (WORK-0038) — THE real
+      // Completion Star trigger: awards once this exact review reaches
+      // 'complete' (never merely 'submitted'), reverses on Complete ->
+      // Incomplete, and correctly supports re-completion. See that
+      // function's own header comment.
+      recognitionService.recordNotebookCheckpointReview(currentClassroom, checkpoint, studentId, { status, reviewedDate: getTodayDateKey() }, currentUser?.uid);
       persistClassroom();
       notifyIfIncomplete(checkpointId, studentId, status);
       updateCellAndColumn(checkpointId, studentId);
+      // Organization/Punctuation Champion's own one trigger point — a
+      // review genuinely marked Complete, never merely Submitted.
+      // Unchanged by WORK-0038 — a distinct, manual-award badge system,
+      // never conflated with the automatic Completion Star above.
+      if (status === 'complete') {
+        const student = getSortedStudents().find((s) => s.id === studentId);
+        if (student) openReviewCompletionBadgePrompt(checkpoint, student);
+      }
     },
     onCloseCell: () => {
       openCellFor = null;
@@ -309,25 +384,77 @@ export function renderNotebookCheckpointsView(container, { classroom, currentUse
     },
     onSaveCell: (checkpointId, studentId, submission, review, teacherNote) => {
       const checkpoint = checkpointService.getCheckpointById(currentClassroom, checkpointId);
-      // Routed through recognitionService.js — see onQuickMarkSubmitted
-      // above. This is also the one path that can walk a submission
-      // BACK to 'not_submitted' (the cell editor's own Submission
-      // select), so this is where a completion star gets reversed, not
-      // just awarded — see recordNotebookCheckpointSubmission()'s own
-      // before/after comparison.
+      // Submission wrapper first (handles a withdrawal silently
+      // un-completing an already-'complete' review — see that
+      // function's own header comment), then the review wrapper (THE
+      // real Completion Star trigger) — WORK-0038.
       recognitionService.recordNotebookCheckpointSubmission(currentClassroom, checkpoint, studentId, submission);
-      checkpointService.setReview(checkpoint, studentId, review);
+      recognitionService.recordNotebookCheckpointReview(currentClassroom, checkpoint, studentId, review, currentUser?.uid);
       checkpointService.setTeacherNote(checkpoint, studentId, teacherNote);
+      const student = getSortedStudents().find((s) => s.id === studentId);
+      // Submission, review, and withdrawal are never Readiness Champion
+      // inspection events (2026-11-07 permanent per-inspection redesign)
+      // — no award and no revocation happens here, regardless of what
+      // this save changes. A permanent badge is only ever earned at the
+      // creation of a NEW checkpoint (see onSaveCheckpoint's create
+      // branch above).
       openCellFor = null;
       persistClassroom();
       notifyIfIncomplete(checkpointId, studentId, review.status);
       refreshCellEditor();
       updateCellAndColumn(checkpointId, studentId);
+      if (student && review.status === 'complete') {
+        openReviewCompletionBadgePrompt(checkpoint, student);
+      }
+    },
+    // Explicit teacher removal of an active Completion Star (WORK-0038)
+    // — recognitionService.js's own separate mechanism; Readiness
+    // Champion has no equivalent remove/revoke action any more (a
+    // permanent badge, once earned, is never revoked — see
+    // notebookReadinessChampionService.js's own header comment).
+    // Reverses the EXACT associated +1 points event via
+    // recognitionService.removeCompletionStar()'s own ledger mechanics;
+    // never touches Readiness Champion.
+    onRemoveCompletionStar: (checkpointId, studentId) => {
+      const checkpoint = checkpointService.getCheckpointById(currentClassroom, checkpointId);
+      const student = getSortedStudents().find((s) => s.id === studentId);
+      if (!checkpoint || !student) return;
+      const workItemRef = recognitionService.buildNotebookCheckpointWorkItemRef({
+        subjectId: checkpoint.subjectId,
+        notebookTypeId: checkpoint.notebookTypeId,
+        checkpointId: checkpoint.id,
+      });
+      try {
+        recognitionService.removeCompletionStar(currentClassroom, student, workItemRef, currentUser?.uid);
+        persistClassroom();
+        updateCellAndColumn(checkpointId, studentId);
+        refreshCellEditor();
+      } catch (error) {
+        window.alert(error.message);
+      }
     },
     // Reuses the existing app-wide student-profile navigation prop
     // (identical to GoalDashboardView.js's own handlers.onSelectStudent)
     // — no new route or navigation mechanism introduced here.
     onSelectStudent,
+    // Student Row Redesign — "+ Add Badge Type" in the Student column
+    // header. A purely additive, classroom-scoped catalog change (see
+    // services/notebookBadgeService.js); never awards anything by
+    // itself, so it never touches any student's own counts.
+    onAddBadgeType: () => {
+      openAddBadgeTypeModal({
+        onSave: (name) => {
+          const added = notebookBadgeService.addBadgeType(currentClassroom, name);
+          if (!added) {
+            window.alert('A badge type with that name already exists.');
+            return false;
+          }
+          persistClassroom();
+          refreshGrid(); // structural change (a new badge type can now appear on any student row)
+          return true;
+        },
+      });
+    },
   };
 
   function refreshForm() {
@@ -344,7 +471,7 @@ export function renderNotebookCheckpointsView(container, { classroom, currentUse
       const checkpoint = checkpointService.getCheckpointById(currentClassroom, openCellFor.checkpointId);
       const student = getSortedStudents().find((s) => s.id === openCellFor.studentId);
       if (checkpoint && student) {
-        cellEditorSlot.appendChild(renderCellEditor(checkpoint, student, handlers));
+        cellEditorSlot.appendChild(renderCellEditor(checkpoint, student, handlers, currentClassroom));
       }
     }
   }
@@ -378,9 +505,9 @@ export function renderNotebookCheckpointsView(container, { classroom, currentUse
       gridSlot.appendChild(createEmptyStateElement({ message: 'No students on this roster yet.' }));
     } else if (checkpoints.length === 0) {
       gridSlot.appendChild(renderEmptyCheckpointsInstructionalCue());
-      gridSlot.appendChild(renderEmptyCheckpointsGrid(students, handlers));
+      gridSlot.appendChild(renderEmptyCheckpointsGrid(students, handlers, currentClassroom));
     } else {
-      gridSlot.appendChild(renderGrid(checkpoints, students, handlers));
+      gridSlot.appendChild(renderGrid(checkpoints, students, handlers, currentClassroom));
     }
 
     const scrollEl = gridSlot.querySelector('.assessment-gradebook__scroll');
@@ -421,6 +548,17 @@ export function renderNotebookCheckpointsView(container, { classroom, currentUse
     const statsEl = scrollEl.querySelector(`th[data-checkpoint-id="${checkpointId}"] .notebook-checkpoints__column-stats`);
     if (statsEl) {
       statsEl.replaceWith(buildColumnStats(checkpoint, students));
+    }
+
+    // A review outcome change can move this ONE student's own
+    // completed/pending counts (see getProgressSummary() in
+    // NotebookStudentRowDisplay.js) — refresh only their own name
+    // cell's progress summary + bar, never a full grid rebuild for
+    // this targeted action.
+    const nameCell = scrollEl.querySelector(`td.assessment-gradebook__name-cell[data-student-id="${studentId}"]`);
+    if (nameCell && student) {
+      const checkpoints = checkpointService.listCheckpointsForNotebook(currentClassroom, subjectId, notebookTypeId);
+      populateStudentNameCell(nameCell, student, handlers, checkpoints, currentClassroom);
     }
   }
 
@@ -489,7 +627,7 @@ function renderEmptyCheckpointsInstructionalCue() {
  * and this function creates neither a Checkpoint nor any
  * StudentCheckpointRecord merely by rendering.
  */
-function renderEmptyCheckpointsGrid(students, handlers) {
+function renderEmptyCheckpointsGrid(students, handlers, classroom) {
   const scroll = document.createElement('div');
   scroll.className = 'assessment-gradebook__scroll';
 
@@ -499,10 +637,7 @@ function renderEmptyCheckpointsGrid(students, handlers) {
   const thead = document.createElement('thead');
   const headerRow = document.createElement('tr');
 
-  const nameTh = document.createElement('th');
-  nameTh.className = 'assessment-gradebook__name-header';
-  nameTh.textContent = 'Students';
-  headerRow.appendChild(nameTh);
+  headerRow.appendChild(buildStudentColumnHeader('Students', handlers));
 
   const placeholderTh = document.createElement('th');
   placeholderTh.className = 'notebook-checkpoints__column-header';
@@ -526,7 +661,8 @@ function renderEmptyCheckpointsGrid(students, handlers) {
     const row = document.createElement('tr');
     const nameCell = document.createElement('td');
     nameCell.className = 'assessment-gradebook__name-cell';
-    populateStudentNameCell(nameCell, student, handlers);
+    nameCell.dataset.studentId = student.id;
+    populateStudentNameCell(nameCell, student, handlers, [], classroom);
     row.appendChild(nameCell);
 
     const placeholderCell = document.createElement('td');
@@ -540,6 +676,32 @@ function renderEmptyCheckpointsGrid(students, handlers) {
 
   scroll.appendChild(table);
   return scroll;
+}
+
+/**
+ * The Student column's own header — "Students"/"Student" text plus the
+ * Student Row Redesign's "+ Add Badge Type" action, shared by both
+ * renderEmptyCheckpointsGrid() and renderGrid() (identical markup
+ * either way; only the roster below it differs).
+ */
+export function buildStudentColumnHeader(labelText, handlers) {
+  const nameTh = document.createElement('th');
+  nameTh.className = 'assessment-gradebook__name-header notebook-checkpoints__student-header';
+
+  const label = document.createElement('span');
+  label.textContent = labelText;
+  nameTh.appendChild(label);
+
+  const addBadgeTypeButton = document.createElement('button');
+  addBadgeTypeButton.type = 'button';
+  addBadgeTypeButton.className = 'notebook-checkpoints__add-badge-type-button';
+  addBadgeTypeButton.appendChild(createIcon('plus', { size: 12 }));
+  addBadgeTypeButton.append('Add Badge Type');
+  addBadgeTypeButton.setAttribute('aria-label', 'Add a new badge type');
+  addBadgeTypeButton.addEventListener('click', handlers.onAddBadgeType);
+  nameTh.appendChild(addBadgeTypeButton);
+
+  return nameTh;
 }
 
 /** One compact "2/21 · Submitted" stat box for a checkpoint column header — the number is the visually prominent part, the label is smaller and muted, per the explicit visual hierarchy. */
@@ -671,17 +833,39 @@ function buildUnitCard(checkpoint, index, checkpoints, students, handlers) {
  * hint text — the name's own interactive styling is the only
  * affordance.
  */
-function populateStudentNameCell(nameCell, student, handlers) {
+/**
+ * The student row's own info column (Student Row Redesign) —
+ * `checkpoints`/`classroom` are needed for this one student's own
+ * progress summary and earned-badge lookup; `checkpoints` is `[]`
+ * before this Notebook has any (renderEmptyCheckpointsGrid()'s own
+ * placeholder grid), which correctly suppresses the progress
+ * summary/bar below rather than showing a fabricated "0/0".
+ *
+ * Hierarchy, top to bottom (explicit design direction): name + points,
+ * then compact badge chips, then the completed/pending summary, then
+ * the progress bar — each visually smaller/quieter than the one above
+ * it, so the unit matrix to the right stays the primary focus.
+ */
+export function populateStudentNameCell(nameCell, student, handlers, checkpoints, classroom) {
   nameCell.innerHTML = '';
 
-  const wrapper = document.createElement('span');
-  wrapper.className = 'notebook-checkpoints__student';
+  const container = document.createElement('div');
+  container.className = 'notebook-checkpoints__student-info';
+
+  const topRow = document.createElement('span');
+  topRow.className = 'notebook-checkpoints__student';
 
   const avatar = document.createElement('span');
   avatar.className = 'notebook-checkpoints__student-avatar';
   avatar.textContent = (student.name || '?').charAt(0).toUpperCase();
   avatar.setAttribute('aria-hidden', 'true');
 
+  // Only the name itself is the click target — per existing, preserved
+  // design direction (see this function's own prior header comment):
+  // the avatar/points are decorative, never part of onSelectStudent's
+  // own click target. Deliberately no text-decoration at all, including
+  // on hover (see css/styles.css's own .notebook-checkpoints__student-name
+  // rule) — color + cursor remain the only interactive affordance.
   const nameButton = document.createElement('button');
   nameButton.type = 'button';
   nameButton.className = 'notebook-checkpoints__student-name';
@@ -689,8 +873,172 @@ function populateStudentNameCell(nameCell, student, handlers) {
   nameButton.setAttribute('aria-label', `View ${student.name}'s profile`);
   nameButton.addEventListener('click', () => handlers.onSelectStudent(student.id));
 
-  wrapper.append(avatar, nameButton);
-  nameCell.appendChild(wrapper);
+  topRow.append(avatar, nameButton);
+
+  const scoreDisplay = getScoreDisplay(student);
+  const scoreEl = document.createElement('span');
+  scoreEl.className = 'notebook-checkpoints__student-score';
+  scoreEl.setAttribute('aria-label', scoreDisplay.ariaLabel);
+  const scoreIcon = document.createElement('span');
+  scoreIcon.setAttribute('aria-hidden', 'true');
+  scoreIcon.textContent = scoreDisplay.icon;
+  const scoreNumber = document.createElement('span');
+  scoreNumber.setAttribute('aria-hidden', 'true');
+  scoreNumber.textContent = `${scoreDisplay.number} ${scoreDisplay.suffix}`;
+  scoreEl.append(scoreIcon, scoreNumber);
+  topRow.appendChild(scoreEl);
+
+  container.appendChild(topRow);
+
+  // Compact achievement badges — omitted entirely (not an empty row)
+  // when this student has earned none, per explicit product decision:
+  // a student's row must never display a badge they have not earned.
+  //
+  // Readiness Champion's own count reads the NEW permanent, per-
+  // inspection ledger (notebookReadinessChampionService.js's own
+  // countReadinessChampionAchievementsForStudent(), 2026-11-07 redesign)
+  // rather than notebookBadgeService.listEarnedBadges()'s own legacy
+  // student.notebookBadgeCounts lookup — a plain, ever-increasing total
+  // of permanent badges, never net-summed or capped per notebook.
+  //
+  // A SEPARATE "Previous system" chip (own id, never merged into the
+  // count above) surfaces any pre-redesign legacy history this student
+  // still carries for this badge type, read in the OLD model's own
+  // terms (countActiveReadinessChampionNotebooksForStudent) — per
+  // explicit product decision, legacy records are preserved and shown
+  // distinctly, never reinterpreted under the new rule and never added
+  // to the new achievement total. Omitted entirely when zero, exactly
+  // like every other badge chip.
+  const readinessChampionType = notebookBadgeService.getBadgeTypeById(classroom, notebookBadgeAwardService.READINESS_CHAMPION_BADGE_ID);
+  const legacyReadinessCount = notebookReadinessChampionService.countActiveReadinessChampionNotebooksForStudent(student);
+  const earnedBadges = notebookBadgeService
+    .listBadgeTypes(classroom)
+    .map((type) =>
+      type.id === notebookBadgeAwardService.READINESS_CHAMPION_BADGE_ID
+        ? { ...type, count: notebookReadinessChampionService.countReadinessChampionAchievementsForStudent(student) }
+        : { ...type, count: notebookBadgeService.getBadgeCount(student, type.id) }
+    )
+    .filter((type) => type.count > 0);
+  if (readinessChampionType && legacyReadinessCount > 0) {
+    earnedBadges.push({
+      id: 'readiness-champion-legacy',
+      name: 'Previous system — historical awards',
+      icon: readinessChampionType.icon,
+      theme: readinessChampionType.theme,
+      count: legacyReadinessCount,
+    });
+  }
+  // Founding Recognition (2026-11-07) — its own permanent, one-time
+  // historical achievement category (notebookFoundingRecognitionService.js),
+  // deliberately a THIRD, entirely separate count from both the new
+  // per-inspection total above and the legacy chip above it. A
+  // distinct icon/theme (never cloned from the Readiness Champion type
+  // the way the legacy chip above borrows it) makes clear at a glance
+  // that this is its own category, not a variant of either.
+  const foundingRecognitionCount = notebookFoundingRecognitionService.countFoundingRecognitionsForStudent(student);
+  if (foundingRecognitionCount > 0) {
+    earnedBadges.push({
+      id: 'founding-recognition',
+      name: 'Founding Recognition',
+      icon: 'award',
+      theme: 'amber',
+      count: foundingRecognitionCount,
+    });
+  }
+  if (earnedBadges.length > 0) {
+    const badgesRow = document.createElement('div');
+    badgesRow.className = 'notebook-checkpoints__student-badges';
+    earnedBadges.forEach((badge) => badgesRow.appendChild(buildBadgeChip(badge)));
+    container.appendChild(badgesRow);
+  }
+
+  // Status summary + progress bar — this Notebook's own checkpoints
+  // only (see getProgressSummary()'s own header comment in
+  // NotebookStudentRowDisplay.js), omitted until at least one exists.
+  if (checkpoints.length > 0) {
+    const summary = getProgressSummary(checkpoints, student.id);
+
+    const summaryEl = document.createElement('p');
+    summaryEl.className = 'notebook-checkpoints__student-progress-summary';
+    const statusText = document.createElement('span');
+    statusText.textContent = `Status: ${summary.completedCount}/${summary.totalCount}`;
+    const separator = document.createElement('span');
+    separator.setAttribute('aria-hidden', 'true');
+    separator.textContent = ' | ';
+    const pendingText = document.createElement('span');
+    pendingText.className = 'notebook-checkpoints__student-progress-pending';
+    pendingText.textContent = `${summary.pendingCount} pending`;
+    summaryEl.append(statusText, separator, pendingText);
+    container.appendChild(summaryEl);
+
+    const progressBar = document.createElement('div');
+    progressBar.className = 'notebook-checkpoints__student-progress-bar';
+    progressBar.setAttribute('role', 'progressbar');
+    progressBar.setAttribute('aria-valuenow', String(summary.percentComplete));
+    progressBar.setAttribute('aria-valuemin', '0');
+    progressBar.setAttribute('aria-valuemax', '100');
+    progressBar.setAttribute('aria-label', `${student.name}: ${summary.completedCount} of ${summary.totalCount} complete`);
+    const progressFill = document.createElement('div');
+    progressFill.className = 'notebook-checkpoints__student-progress-bar-fill';
+    progressFill.style.width = `${summary.percentComplete}%`;
+    progressBar.appendChild(progressFill);
+    container.appendChild(progressBar);
+  }
+
+  nameCell.appendChild(container);
+}
+
+/**
+ * One compact shield/emblem badge chip — reuses
+ * ui/components/Badge.js's own createBadge() for the shield/icon/theme
+ * rendering (never a second badge-drawing implementation), at its
+ * smallest documented tier (config/badgeDefinitions.js's own
+ * BADGE_SIZES.small — "a tiny supporting indicator only") and with its
+ * built-in "LV N" label suppressed (showLevel: false) so this chip's
+ * own bare count can sit directly beside the icon instead, matching
+ * the "4", not "LV 4", visual requirement exactly.
+ *
+ * createBadge() already sets the emblem's own `title` to the badge's
+ * full name (a native hover tooltip); this button is also focusable
+ * and clickable, so a tap on a touch device (no hover state) reveals
+ * the same full name via a small, auto-dismissing inline label —
+ * satisfying "a tooltip OR click interaction" either way, without a
+ * new overlay/popover component.
+ */
+function buildBadgeChip(badge) {
+  const chip = document.createElement('button');
+  chip.type = 'button';
+  chip.className = 'notebook-checkpoints__badge-chip';
+  chip.title = badge.name;
+  chip.setAttribute('aria-label', `${badge.name}: earned ${badge.count} time${badge.count === 1 ? '' : 's'}`);
+
+  const emblem = createBadge({
+    definition: { title: badge.name, icon: badge.icon, theme: badge.theme },
+    level: badge.count,
+    size: 24,
+    showLevel: false,
+  });
+  chip.appendChild(emblem);
+
+  const count = document.createElement('span');
+  count.className = 'notebook-checkpoints__badge-chip-count';
+  count.setAttribute('aria-hidden', 'true');
+  count.textContent = String(badge.count);
+  chip.appendChild(count);
+
+  let dismissTimer = null;
+  chip.addEventListener('click', (event) => {
+    event.stopPropagation();
+    chip.querySelector('.notebook-checkpoints__badge-chip-label')?.remove();
+    const nameLabel = document.createElement('span');
+    nameLabel.className = 'notebook-checkpoints__badge-chip-label';
+    nameLabel.textContent = badge.name;
+    chip.appendChild(nameLabel);
+    clearTimeout(dismissTimer);
+    dismissTimer = setTimeout(() => nameLabel.remove(), 2000);
+  });
+
+  return chip;
 }
 
 /**
@@ -723,7 +1071,7 @@ function populateStudentNameCell(nameCell, student, handlers) {
  *     .cell-row (button — icon-zone + label-zone; opens the full editor)
  *     .cell-action-zone (Mark Submitted / quick-review, or empty)
  */
-function populateCheckpointCell(cell, checkpoint, student, handlers) {
+export function populateCheckpointCell(cell, checkpoint, student, handlers) {
   const record = checkpointService.getRecordForStudent(checkpoint, student.id);
   const meta = getCellMeta(checkpoint, record);
   const isNotSubmitted = !record || record.submissionStatus === 'not_submitted';
@@ -780,14 +1128,18 @@ function populateCheckpointCell(cell, checkpoint, student, handlers) {
   // indicator ever existed here before (nor anywhere else in the
   // Notebook workflow) -- there was nothing to regress. This is a new
   // indicator for the completion star THIS checkpoint specifically
-  // earned (see recognitionService.js's own recordNotebookCheckpointSubmission()),
-  // deliberately scoped to the one work item it belongs to --
+  // earned (see recognitionService.js's own recordNotebookCheckpointReview()
+  // — WORK-0038's real trigger, not recordNotebookCheckpointSubmission()
+  // above), deliberately scoped to the one work item it belongs to --
   // getAutomaticStarNetForWorkItem() is net-of-reversals for this
   // EXACT (subject, notebookType, checkpoint) triple, never the
   // student's own overall star total (timelineService.getNetPoints()),
   // so a star earned from some other activity can never be mistaken
   // for this one. Clicking it opens an inspectable award history for
-  // just this work item -- see showAwardDetailsSheet() below.
+  // just this work item -- see showAwardDetailsSheet() below. This is a
+  // quick-glance, grid-level affordance distinct from (and in addition
+  // to) the fuller Completion Star status/remove section the full cell
+  // editor sheet already shows (see renderCellEditor() below).
   const workItemRef = recognitionService.buildNotebookCheckpointWorkItemRef({
     subjectId: checkpoint.subjectId,
     notebookTypeId: checkpoint.notebookTypeId,
@@ -883,7 +1235,7 @@ function populateCheckpointCell(cell, checkpoint, student, handlers) {
   cell.appendChild(content);
 }
 
-function renderGrid(checkpoints, students, handlers) {
+function renderGrid(checkpoints, students, handlers, classroom) {
   const scroll = document.createElement('div');
   scroll.className = 'assessment-gradebook__scroll';
 
@@ -893,10 +1245,7 @@ function renderGrid(checkpoints, students, handlers) {
   const thead = document.createElement('thead');
   const headerRow = document.createElement('tr');
 
-  const nameTh = document.createElement('th');
-  nameTh.className = 'assessment-gradebook__name-header';
-  nameTh.textContent = 'Student';
-  headerRow.appendChild(nameTh);
+  headerRow.appendChild(buildStudentColumnHeader('Student', handlers));
 
   checkpoints.forEach((checkpoint, index) => {
     const th = document.createElement('th');
@@ -917,7 +1266,11 @@ function renderGrid(checkpoints, students, handlers) {
     const row = document.createElement('tr');
     const nameCell = document.createElement('td');
     nameCell.className = 'assessment-gradebook__name-cell';
-    populateStudentNameCell(nameCell, student, handlers);
+    // Lookup key for updateCellAndColumn()'s own targeted progress-
+    // summary refresh (see renderNotebookCheckpointsView() above) —
+    // never read for anything else.
+    nameCell.dataset.studentId = student.id;
+    populateStudentNameCell(nameCell, student, handlers, checkpoints, classroom);
     row.appendChild(nameCell);
 
     checkpoints.forEach((checkpoint) => {
@@ -1000,7 +1353,7 @@ function renderCheckpointForm(checkpoint, handlers) {
   return form;
 }
 
-function renderCellEditor(checkpoint, student, handlers) {
+export function renderCellEditor(checkpoint, student, handlers, classroom) {
   const record = checkpointService.getRecordForStudent(checkpoint, student.id);
 
   const overlay = document.createElement('div');
@@ -1093,6 +1446,118 @@ function renderCellEditor(checkpoint, student, handlers) {
   const noteInput = document.createElement('textarea');
   noteInput.value = record?.teacherNote || '';
   sheet.appendChild(noteInput);
+
+  // --- Readiness Champion (read-only — permanent, per-inspection) ---
+  // Organization/Punctuation Champion are never shown here — this
+  // editor's own review dropdown above is still an UNSAVED, pending
+  // value, and those two badges are only ever offered once a review is
+  // genuinely, persistently marked Complete (see
+  // openReviewCompletionBadgePrompt() above, triggered right after a
+  // real Save). Readiness Champion is different: it is never about
+  // THIS checkpoint's own record — it reflects the ENTIRE subject
+  // notebook's own permanent award history (2026-11-07 redesign), read
+  // from the student's own append-only history via
+  // notebookReadinessChampionService.js. There is no override/revoke
+  // action here any more — a permanent badge, once earned, cannot be
+  // undone from this editor, and no new one can be manufactured here
+  // either; the only way to earn one is the creation of a fresh
+  // checkpoint (see onSaveCheckpoint's create branch above).
+  const readinessLabel = document.createElement('p');
+  readinessLabel.className = 'notebook-checkpoints__cell-editor-section-label';
+  readinessLabel.textContent = 'Readiness Champion (whole notebook)';
+  sheet.appendChild(readinessLabel);
+
+  const readinessAchievements = notebookReadinessChampionService.listReadinessChampionAchievementsForNotebook(student, checkpoint.subjectId, checkpoint.notebookTypeId);
+
+  const readinessStatus = document.createElement('p');
+  readinessStatus.textContent =
+    readinessAchievements.length > 0
+      ? `${readinessAchievements.length} permanent badge${readinessAchievements.length === 1 ? '' : 's'} earned for this notebook`
+      : 'No Readiness Champion badges yet for this notebook';
+  sheet.appendChild(readinessStatus);
+
+  if (readinessAchievements.length > 0) {
+    const readinessHistoryList = document.createElement('ul');
+    readinessHistoryList.className = 'notebook-checkpoints__cell-editor-readiness-history';
+    readinessAchievements.forEach((entry) => {
+      const earningCheckpoint = checkpointService.getCheckpointById(classroom, entry.workItemRef.checkpointId);
+      const item = document.createElement('li');
+      item.textContent = earningCheckpoint
+        ? `Earned at "${earningCheckpoint.title}" — ${entry.recordedAt.slice(0, 10)}`
+        : `Earned ${entry.recordedAt.slice(0, 10)} (triggering unit since removed)`;
+      readinessHistoryList.appendChild(item);
+    });
+    sheet.appendChild(readinessHistoryList);
+  }
+
+  // Legacy (pre-redesign) award history for this exact notebook —
+  // preserved exactly as recorded, shown separately, never merged into
+  // the permanent-badge count above and never reinterpreted under the
+  // new rule (see notebookReadinessChampionService.js's own header
+  // comment for why no claim about original eligibility can honestly
+  // be made for these entries).
+  const legacyEntries = notebookReadinessChampionService.listLegacyReadinessChampionEntriesForNotebook(student, checkpoint.subjectId, checkpoint.notebookTypeId);
+  if (legacyEntries.length > 0) {
+    const legacyNote = document.createElement('p');
+    legacyNote.className = 'notebook-checkpoints__cell-editor-readiness-legacy-note';
+    legacyNote.textContent = `Previous system — historical awards: ${legacyEntries.length} record${legacyEntries.length === 1 ? '' : 's'} on file for this notebook, preserved as-is and not counted above.`;
+    sheet.appendChild(legacyNote);
+  }
+
+  // --- Founding Recognition (2026-11-07) — read-only, permanent,
+  // one-time historical achievement, entirely separate from both the
+  // new per-inspection achievements above and the legacy note above
+  // this one. See notebookFoundingRecognitionService.js's own header
+  // comment for the full eligibility rule. Never has an action button
+  // of any kind — there is no award-anyway or revoke for this
+  // category, same as the new model above it.
+  const foundingRecognitions = notebookFoundingRecognitionService.listFoundingRecognitionsForNotebook(student, checkpoint.subjectId, checkpoint.notebookTypeId);
+  if (foundingRecognitions.length > 0) {
+    const foundingLabel = document.createElement('p');
+    foundingLabel.className = 'notebook-checkpoints__cell-editor-section-label';
+    foundingLabel.textContent = 'Founding Recognition';
+    sheet.appendChild(foundingLabel);
+
+    const foundingStatus = document.createElement('p');
+    foundingStatus.textContent = `${foundingRecognitions.length} historical achievement${foundingRecognitions.length === 1 ? '' : 's'} recognized for this notebook — verified complete as of ${foundingRecognitions[0].cutoffIso?.slice(0, 10) ?? 'the historical cutoff'}, never merged with new or legacy Readiness Champion awards.`;
+    sheet.appendChild(foundingStatus);
+  }
+
+  // --- Completion Star (WORK-0038: remove only — awarding/reversal is
+  // entirely automatic, tied to the review transition above; there is
+  // no "award anyway" override for this one, unlike Readiness
+  // Champion, since eligibility here has no date rule to override). A
+  // genuinely separate mechanism from Readiness Champion throughout —
+  // different service (recognitionService.js, never
+  // notebookBadgeAwardService.js), different ledger (points/history,
+  // never badgeAwards), different work-item identity, never conflated.
+  const completionStarLabel = document.createElement('p');
+  completionStarLabel.className = 'notebook-checkpoints__cell-editor-section-label';
+  completionStarLabel.textContent = 'Completion Star';
+  sheet.appendChild(completionStarLabel);
+
+  const completionStarWorkItemRef = recognitionService.buildNotebookCheckpointWorkItemRef({
+    subjectId: checkpoint.subjectId,
+    notebookTypeId: checkpoint.notebookTypeId,
+    checkpointId: checkpoint.id,
+  });
+  const completionStarActive = recognitionService.getAutomaticStarNetForWorkItem(student, completionStarWorkItemRef) >= 1;
+
+  const completionStarStatus = document.createElement('p');
+  completionStarStatus.textContent = completionStarActive ? 'Awarded' : 'Not awarded';
+  sheet.appendChild(completionStarStatus);
+
+  if (completionStarActive) {
+    const completionStarActions = document.createElement('div');
+    completionStarActions.className = 'notebook-checkpoints__cell-editor-actions';
+    const removeButton = document.createElement('button');
+    removeButton.type = 'button';
+    removeButton.className = 'btn btn--text';
+    removeButton.textContent = 'Remove';
+    removeButton.addEventListener('click', () => handlers.onRemoveCompletionStar(checkpoint.id, student.id));
+    completionStarActions.appendChild(removeButton);
+    sheet.appendChild(completionStarActions);
+  }
 
   // --- Actions ---
   const actions = document.createElement('div');

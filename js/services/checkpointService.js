@@ -26,6 +26,41 @@ import { createStudentCheckpointRecord } from '../models/StudentCheckpointRecord
 import * as notebookConfigService from './notebookConfigService.js';
 import { getCurrentIsoDate } from '../utils/dateHelpers.js';
 
+/**
+ * Single source of truth for one structural fact about this data model,
+ * referenced by notebookReadinessChampionService.js's own
+ * computeNotebookCompleteness() and by
+ * notebookReadinessChampionAuditService.js's historical backfill audit:
+ * deleteCheckpoint() below (and deleteAllCheckpointsForNotebook()) is a
+ * hard, in-place array filter — no tombstone, no `deletedAt`, no entry
+ * written anywhere else in this data model. A checkpoint that no longer
+ * appears in `classroom.checkpoints` is therefore indistinguishable from
+ * one that never existed, and nothing in this app can recover its
+ * `dueDate`/records/award history once it's gone.
+ *
+ * This is a limitation of the entire historical record, not evidence
+ * against any individual notebook, submission, or badge — per explicit
+ * product decision, no audit may treat "this checkpoint can't be found"
+ * as proof that a specific award is wrong (that would be inferring a
+ * rule violation from an absence of data, not from evidence). Every
+ * audit that surfaces this gap must disclose it exactly once, clearly,
+ * and must classify individual records only from whatever surviving,
+ * concrete evidence those records still carry.
+ */
+export const CHECKPOINT_DELETION_STRUCTURAL_LIMITATION =
+  'Checkpoint deletion is undetectable in this data model: deleteCheckpoint() removes a ' +
+  'checkpoint and every student record attached to it with no tombstone, no deletedAt flag, ' +
+  'and no trace left anywhere else. A notebook\'s own "required checkpoints" list is always ' +
+  'derived from whichever checkpoints currently survive — this audit cannot confirm whether ' +
+  'any additional checkpoints once existed and were later deleted, which could mean a ' +
+  'notebook reported complete here was not actually complete against its full original ' +
+  'checkpoint list, or vice versa. This is a structural limitation of the entire historical ' +
+  'audit, not evidence that any individual notebook, submission, or award below is ' +
+  'incomplete, late, or otherwise suspect. Every result in this report is classified strictly ' +
+  'from concrete, surviving evidence; this caveat applies uniformly to the whole audit and is ' +
+  'not a finding about any one result in particular, and is never, on its own, grounds to ' +
+  'revoke an existing award.';
+
 export function listCheckpointsForNotebook(classroom, subjectId, notebookTypeId) {
   return (classroom.checkpoints || [])
     .filter((c) => c.subjectId === subjectId && c.notebookTypeId === notebookTypeId)
@@ -160,6 +195,16 @@ function findOrCreateRecord(checkpoint, studentId) {
  * disallowed state (not_submitted + reviewed) via a different path
  * than setReview()'s own direct check guards against. The constraint
  * must hold regardless of which function reaches it.
+ *
+ * This function itself has no concept of badges at all. Under the
+ * permanent, per-inspection Readiness Champion redesign (2026-11-07,
+ * see services/notebookReadinessChampionService.js's own header
+ * comment), a withdrawal (or any other change here) never triggers any
+ * Readiness Champion re-evaluation at all — a permanent badge, once
+ * earned, is never revoked, and the only award trigger left is a fresh
+ * checkpoint's own creation (ui/views/NotebookCheckpointsView.js's own
+ * onSaveCheckpoint create branch). This function's own caller has
+ * nothing further to do here for that badge type.
  */
 export function setSubmission(checkpoint, studentId, { status, submittedDate = null }) {
   const record = findOrCreateRecord(checkpoint, studentId);

@@ -65,8 +65,8 @@ test.after(async () => {
   await new Promise((resolve) => server.close(resolve));
 });
 
-async function withDetailView(run) {
-  return page.evaluate(async (runSrc) => {
+async function withDetailView(run, { actingUid = 'teacher-1' } = {}) {
+  return page.evaluate(async ({ runSrc, actingUid }) => {
     const { renderAssignmentDetailView } = await import('/js/ui/views/AssignmentDetailView.js');
     const { createStudent } = await import('/js/models/Student.js');
     const { createTeam } = await import('/js/models/Team.js');
@@ -84,18 +84,19 @@ async function withDetailView(run) {
       assignmentConfig: { categories: [category] },
       assignments: [assignment],
       assignmentCheckpoints: [], // zero checkpoints -- renderEmptyCheckpointsGrid()'s own path
+      members: { 'teacher-1': { role: 'owner' } }, // recordAssignmentCompletion() now gates the AWARD on actingUid
     };
 
     const container = document.createElement('div');
     document.body.appendChild(container);
-    renderAssignmentDetailView(container, { classroom, assignmentId: 'assign-1', onBack: () => {}, onSelectStudent: () => {} });
+    renderAssignmentDetailView(container, { classroom, assignmentId: 'assign-1', currentUser: { uid: actingUid }, onBack: () => {}, onSelectStudent: () => {} });
 
     // eslint-disable-next-line no-eval
     const runFn = (0, eval)(runSrc);
     const result = await runFn({ container, student, classroom });
     container.remove();
     return result;
-  }, run);
+  }, { runSrc: run, actingUid });
 }
 
 test('zero checkpoints: the Done/Not Done toggle still renders (renderEmptyCheckpointsGrid path)', async () => {
@@ -202,4 +203,42 @@ test('the Overall Rating pill and the completion toggle coexist without interfer
   assert.equal(result.overallPillExists, true);
   assert.equal(result.completionStillActive, true);
   assert.equal(result.score, 1);
+});
+
+test('AUTHORIZATION: an unauthorized acting uid still marks Done in the real DOM, but no Completion Star is awarded (the write is never gated, only the award) -- same pattern as checkpoint review recognition', async () => {
+  const result = await withDetailView(
+    `(async ({ container, student }) => {
+      container.querySelector('.assignment-completion-toggle__button--done').click();
+      const doneButton = container.querySelector('.assignment-completion-toggle__button--done');
+      return { isActive: doneButton.classList.contains('assignment-completion-toggle__button--active'), score: student.score };
+    })`,
+    { actingUid: 'viewer-uid' }
+  );
+  assert.equal(result.isActive, true, 'the pill still reflects the real Done status -- the write itself is never blocked');
+  assert.equal(result.score, 0, 'no star for an unauthorized uid');
+});
+
+test('REGRESSION: a checkpoint-based Completion Star and this assignment-level completion toggle award completely independent stars for the same student/assignment, never conflated by the shared Completion Star mechanism', async () => {
+  const result = await page.evaluate(async () => {
+    const recognitionService = await import('/js/services/recognitionService.js');
+    const { createStudent } = await import('/js/models/Student.js');
+
+    const student = createStudent({ id: 'stu1' });
+    const completionRef = recognitionService.buildAssignmentCompletionWorkItemRef({ assignmentId: 'assign-1' });
+    const checkpointRef = recognitionService.buildAssignmentCheckpointWorkItemRef({ assignmentId: 'assign-1', checkpointId: 'cp-1' });
+
+    recognitionService.awardAutomaticCompletionStar(student, completionRef);
+    const checkpointNetBefore = recognitionService.getAutomaticStarNetForWorkItem(student, checkpointRef);
+
+    recognitionService.awardAutomaticCompletionStar(student, checkpointRef);
+    const completionNetAfter = recognitionService.getAutomaticStarNetForWorkItem(student, completionRef);
+    const checkpointNetAfter = recognitionService.getAutomaticStarNetForWorkItem(student, checkpointRef);
+
+    return { checkpointNetBefore, completionNetAfter, checkpointNetAfter, score: student.score };
+  });
+
+  assert.equal(result.checkpointNetBefore, 0, 'awarding the assignment-completion star must never also activate the checkpoint star for the same assignmentId');
+  assert.equal(result.completionNetAfter, 1, 'the completion star stays active after the checkpoint star is independently awarded');
+  assert.equal(result.checkpointNetAfter, 1);
+  assert.equal(result.score, 2, 'both are real, independent +1 points entries');
 });

@@ -76,6 +76,7 @@ test('ROLE_PERMISSIONS: existing roles keep their exact existing permission sets
     PERMISSIONS.REMOVE_TEACHER,
     PERMISSIONS.TRANSFER_OWNERSHIP,
     PERMISSIONS.DELETE_CLASSROOM,
+    PERMISSIONS.AWARD_NOTEBOOK_BADGE,
     PERMISSIONS.REVIEW_LESSON_PLAN,
     PERMISSIONS.APPROVE_LESSON_PLAN,
     PERMISSIONS.REVIEW_WEEKLY_PLAN,
@@ -93,6 +94,7 @@ test('ROLE_PERMISSIONS: existing roles keep their exact existing permission sets
     PERMISSIONS.EDIT_CLASSROOM_DETAILS,
     PERMISSIONS.MARK_ATTENDANCE,
     PERMISSIONS.CREATE_LEARNING_ACTIVITY,
+    PERMISSIONS.AWARD_NOTEBOOK_BADGE,
     PERMISSIONS.REVIEW_LESSON_PLAN,
     PERMISSIONS.APPROVE_LESSON_PLAN,
     PERMISSIONS.REVIEW_WEEKLY_PLAN,
@@ -178,12 +180,14 @@ test('personalHubService.getRolesSummary: a classroom membership held only via p
 });
 
 // ---------------------------------------------------------------------
-// EDIT_CLASSROOM_DETAILS — the permission gating the classroom header's
-// "Edit Classroom Details" overflow action (see
-// ui/components/EditClassroomDetailsModal.js, wired in
-// ui/views/DashboardView.js). Granted to OWNER/TEACHER, the same two
-// roles EDIT_STUDENTS/EDIT_GROUPS already grant to — VIEWER must never
-// see this action.
+// EDIT_CLASSROOM_DETAILS — the permission gating BOTH "Edit Classroom
+// Details" entry points: the classroom header's own overflow action
+// (ui/views/DashboardView.js) and the "My Classrooms" dashboard card's
+// own ⋯ menu action (ui/components/ClassroomCard.js, wired in
+// js/main.js's handleEditClassroomDetailsFromHome()) — both open the
+// same ui/components/EditClassroomDetailsModal.js. Granted to
+// OWNER/TEACHER, the same two roles EDIT_STUDENTS/EDIT_GROUPS already
+// grant to — VIEWER must never see either action.
 // ---------------------------------------------------------------------
 
 test('PERMISSIONS.EDIT_CLASSROOM_DETAILS: granted to OWNER and TEACHER, denied to VIEWER', () => {
