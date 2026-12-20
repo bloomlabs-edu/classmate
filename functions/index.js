@@ -54,6 +54,8 @@ import { handleJoinWithStudentCode, handleConfirmStudentJoin } from './src/stude
 import { handleGetNotebookObligationsForLearnerRequest } from './src/getNotebookObligationsForLearnerEndpoint.js';
 import { handleGetClassroomRosterForLearnerRequest } from './src/getClassroomRosterForLearnerEndpoint.js';
 import { handleActivateLearnerConnectionRequest } from './src/activateLearnerConnectionEndpoint.js';
+import { handleMintLearningHubHandoffRequest } from './src/studentHandoff/mintHandoffEndpoint.js';
+import { handleVerifyStudentHandoffTokenRequest } from './src/studentHandoff/verifyHandoffEndpoint.js';
 
 if (getApps().length === 0) {
   initializeApp();
@@ -316,6 +318,89 @@ export const getNotebookObligationsForLearner = onRequest({ cors: false, invoker
   });
   res.status(httpStatus).json(body);
 });
+
+// -----------------------------------------------------------------------
+// Cross-Project Student Handoff (see
+// docs/architecture/STUDENT_LEARNING_HUB_HANDOFF.md and
+// src/studentHandoff/config.js's own header comment) — a signed-in
+// ClassMate Student Mode device slot taps "Open Learning Hub" and is
+// handed an opaque, single-use token Learning Hub's own backend redeems
+// server-to-server, so no raw classroomId/studentId/identity claim ever
+// appears in the URL carrying this handoff.
+// -----------------------------------------------------------------------
+
+/**
+ * Mint step — reached directly by the student's own browser (the
+ * device slot's own already-established anonymous Firebase ID token,
+ * see services/studentAuthService.js). `invoker: 'public'` because the
+ * real security boundary is that same ID token check inside
+ * handleMintLearningHubHandoffRequest, exactly like confirmStudentJoin
+ * above — not IAM allowlisting (this is a browser caller, which has no
+ * GCP IAM identity to allowlist in the first place).
+ */
+export const mintLearningHubHandoff = onRequest({ cors: false, invoker: 'public' }, async (req, res) => {
+  applyCorsIfAllowed(req, res);
+  if (req.method === 'OPTIONS') return sendCorsPreflight(req, res, { methods: 'POST' });
+  if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'method_not_allowed' });
+
+  const { httpStatus, body } = await handleMintLearningHubHandoffRequest({
+    authorizationHeader: req.get('Authorization'),
+    body: await readJsonBody(req),
+    deps: {
+      adminDb: getFirestore(),
+      now: () => Date.now(),
+      verifyIdToken: (idToken) => getAuth().verifyIdToken(idToken).then((decoded) => decoded.uid),
+    },
+  });
+  res.status(httpStatus).json(body);
+});
+
+/**
+ * The dedicated, narrowly-scoped Learning-Hub-project service account
+ * this function's `invoker` allowlist names — granted `roles/run.invoker`
+ * on THIS function and nothing else, mirroring
+ * learnerProfileOwnership.js's own
+ * LEARNING_HUB_PROFILE_VERIFIER_SERVICE_ACCOUNT exactly, direction-
+ * reversed (that one lives in ClassMate's project and is granted invoker
+ * on a Learning Hub function; this one lives in Learning Hub's project
+ * and is granted invoker on this ClassMate function). NOT YET
+ * PROVISIONED as of this change — same documented, deploy-time-only gap
+ * learnerProfileOwnership.js's own header comment flags for its own
+ * direction ("a deploy-time IAM step, not something this code can verify
+ * at call time"). Until a real Learning Hub cross-project caller is
+ * ready to use this, naming it here (rather than leaving `invoker:
+ * 'private'` with no allowlisted principal at all) costs nothing and
+ * documents the intended shape for whoever provisions it.
+ */
+const LEARNING_HUB_HANDOFF_REDEEMER_SERVICE_ACCOUNT =
+  'classmate-handoff-redeemer@learning-hub-b2586.iam.gserviceaccount.com';
+
+/**
+ * Verify-and-burn step — server-to-server ONLY, never a browser. Mirrors
+ * Learning Hub's own `verifyLearnerProfileOwnership` export exactly
+ * (see that function's own header comment in the learning-hub
+ * repository): `invoker: [LEARNING_HUB_HANDOFF_REDEEMER_SERVICE_ACCOUNT]`
+ * removes public/allUsers/allAuthenticatedUsers access at deploy time —
+ * ONLY that one named service account may invoke this function at all,
+ * at the platform/IAM layer, before this code ever runs. Deliberately
+ * NO application-level auth check inside
+ * handleVerifyStudentHandoffTokenRequest — the IAM binding IS the
+ * security boundary, not belt-and-suspenders on top of one, exactly per
+ * this bridge's established precedent for this exact credential
+ * direction.
+ */
+export const verifyStudentHandoffToken = onRequest(
+  { cors: false, invoker: [LEARNING_HUB_HANDOFF_REDEEMER_SERVICE_ACCOUNT] },
+  async (req, res) => {
+    if (req.method !== 'POST') return res.status(405).json({ ok: false });
+
+    const { httpStatus, body } = await handleVerifyStudentHandoffTokenRequest({
+      body: await readJsonBody(req),
+      deps: { adminDb: getFirestore(), now: () => Date.now() },
+    });
+    res.status(httpStatus).json(body);
+  }
+);
 
 // -----------------------------------------------------------------------
 // Classroom Roster for Learner — LEARNER SELF-IDENTITY CLAIM (see
