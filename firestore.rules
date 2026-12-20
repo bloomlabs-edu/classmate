@@ -2337,6 +2337,19 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Cross-project Student Handoff (ClassMate Student Mode -> Learning
+    // Hub): opaque, single-use, short-TTL tokens. Admin-SDK only —
+    // minted by mintLearningHubHandoff, burned by
+    // verifyStudentHandoffToken (IAM-private, server-to-server only).
+    // No client, including the device that requested the handoff, ever
+    // reads this collection directly; the catch-all below would already
+    // deny it, but this is made explicit per this file's own stated
+    // convention (see the testimonials/learnerClassroomRelationships
+    // blocks above) rather than relying on the backstop silently.
+    match /classroomHandoffTokens/{tokenId} {
+      allow read, write: if false;
+    }
+
     // Everything else is denied by default (Firestore rules are
     // deny-by-default outside of explicit `match` blocks), but this is
     // here for clarity and as a deliberate backstop.
