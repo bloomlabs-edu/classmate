@@ -48,6 +48,8 @@ import { formatDate } from '../../../utils/dateHelpers.js';
 import { getEventDetailRoute } from '../../../config/studentEventNavigation.js';
 import { getEventCopyForViewer } from '../../../services/studentEventService.js';
 import { createIcon, createIconBadge, ICON_CATEGORIES } from '../../components/Icon.js';
+import { openLearningHub } from '../../../services/learningHubHandoffService.js';
+import { showToast } from '../../components/Toast.js';
 
 export async function renderStudentJourneyView(container, { onSessionInvalid, onNavigateToEventDetail, onNavigateToGoals, onNavigateToFeed, onNavigateToNotebooks, onNavigateToLearning, onNavigateToLearningCircle, onNavigateToStudentProfile, onNavigateToTeam, onNavigateToStandings } = {}) {
   container.innerHTML = '';
@@ -236,6 +238,20 @@ export async function renderStudentJourneyView(container, { onSessionInvalid, on
       })
     );
   }
+
+  // Learning Hub — the Cross-Project Student Handoff's own entry point
+  // (see functions/src/studentHandoff/mintHandoffEndpoint.js and
+  // services/learningHubHandoffService.js's own header comment on why
+  // this is deliberately NOT the same thing as the per-concept
+  // "Continue Learning" launch inside StudentLearningView.js, which
+  // uses services/learningHubLaunchUrlService.js's plain, unsigned
+  // content link instead). Always shown — unlike every other card
+  // above, this one is not conditioned on an `onNavigateToX` prop
+  // because it never navigates this app's own router at all; a click
+  // mints a real handoff token and leaves the page entirely. See
+  // createLearningHubCard() below for the loading/error handling a
+  // plain router-navigation card doesn't need.
+  bento.appendChild(createLearningHubCard());
 
   wrapper.appendChild(bento);
 
@@ -476,6 +492,97 @@ function createBentoCard({ icon, category, cardTint, title, subtitle, chip, prog
   }
 
   return card;
+}
+
+/**
+ * The "Open Learning Hub" Explore card — the Student Mode UI entry
+ * point into the Cross-Project Student Handoff (see
+ * services/learningHubHandoffService.js's own header comment for the
+ * full mint-then-redirect mechanism this triggers). Built by hand
+ * rather than via createBentoCard() above because, unlike every other
+ * card on this page, a click here is a real async network call that
+ * can fail (no session, rate-limited, offline, Cloud Function
+ * unreachable) — this card needs to show its own pending/error state
+ * inline rather than just firing an already-known, always-succeeds
+ * router navigation.
+ *
+ * Non-technical failure copy only, per this feature's own explicit
+ * requirement — a student should never see a raw error code or a
+ * silently-ignored click. Uses the shared Toast component (the same
+ * one ui/views/StudentAccessView.js already uses for its own
+ * copy/share failures) rather than inventing a second inline-error
+ * convention.
+ */
+function createLearningHubCard() {
+  const card = document.createElement('button');
+  card.type = 'button';
+  card.className = 'student-home__bento-card';
+  const cardTint = ICON_CATEGORIES.recognition.tint;
+  card.style.backgroundColor = cardTint;
+
+  const badge = createIconBadge('graduation-cap', 'recognition', { size: 44 });
+  card.appendChild(badge);
+
+  const content = document.createElement('div');
+  content.className = 'student-home__bento-content';
+
+  const titleEl = document.createElement('span');
+  titleEl.className = 'student-home__bento-title';
+  titleEl.textContent = 'Learning Hub';
+  content.appendChild(titleEl);
+
+  const defaultSubtitle = 'Open your learning experiences';
+  const subtitleEl = document.createElement('span');
+  subtitleEl.className = 'student-home__bento-subtitle';
+  subtitleEl.textContent = defaultSubtitle;
+  content.appendChild(subtitleEl);
+
+  const footer = document.createElement('div');
+  footer.className = 'student-home__bento-footer';
+  const arrowColor = ICON_CATEGORIES.recognition.icon;
+  const arrow = document.createElement('span');
+  arrow.className = 'student-home__bento-arrow';
+  arrow.setAttribute('aria-hidden', 'true');
+  arrow.style.backgroundColor = arrowColor;
+  arrow.appendChild(createIcon('arrow-right', { size: 16 }));
+  footer.appendChild(arrow);
+  content.appendChild(footer);
+  card.appendChild(content);
+
+  card.addEventListener('click', async () => {
+    if (card.disabled) return; // guards against a double-tap re-firing a second mint while the first is still in flight
+    card.disabled = true;
+    subtitleEl.textContent = 'Opening Learning Hub…';
+
+    const result = await openLearningHub();
+
+    if (result.ok) {
+      // Leaving the page entirely — no need to restore this card's own
+      // state, the whole Student Portal is about to be torn down.
+      window.location.href = result.learningHubRedirectUrl;
+      return;
+    }
+
+    card.disabled = false;
+    subtitleEl.textContent = defaultSubtitle;
+    showToast(messageForLearningHubFailure(result.reason));
+  });
+
+  return card;
+}
+
+/** Plain-language copy for every openLearningHub() failure reason — never a raw error code or a silent no-op. */
+function messageForLearningHubFailure(reason) {
+  switch (reason) {
+    case 'not_joined':
+      return "Join your classroom first, then come back to open Learning Hub.";
+    case 'rate_limited':
+      return "Too many attempts — please wait a moment and try again.";
+    case 'network':
+      return "Couldn't reach Learning Hub. Check your connection and try again.";
+    default:
+      return "Something went wrong opening Learning Hub. Please try again.";
+  }
 }
 
 /**
