@@ -61,42 +61,64 @@ function generateTokenId() {
  * resolved; this module trusts it as already-validated input, never
  * re-derives it).
  *
- * `joinCode` — the classroom's own current `classroomStudentJoinCode`
- * (see js/models/Classroom.js, js/services/workspaceService.js's own
- * CLASSROOM_SECRET_FIELDS) — is carried through ONLY so Learning Hub's
- * redemption side can PRE-SCOPE the existing roster-claim flow
- * (getClassroomRoster -> showClassroomRosterPicker ->
- * redeemInvitation()) without asking the student to re-type a code they
- * never saw in the first place (handoff design's own "unlinked/
- * first-time" case). This is a deliberate, narrow exception to that
- * field's usual "never returned by any read endpoint" rule (see
- * studentJoin/studentJoinRepository.js's own header comment on
- * CLASSROOM_SECRET_FIELDS): the caller minting this token has ALREADY
- * independently proven (via its own studentSessionLinks entry — see
- * mintHandoffEndpoint.js) that it is a genuinely-joined device for THIS
- * exact classroom, so this grants it nothing it couldn't already have
- * asked its own teacher for, and the value only ever travels inside
- * this single-use, audience-bound, IAM-gated server-to-server token —
- * never in the handoff URL itself (that carries only the opaque
- * tokenId). `null` when the classroom has no join code set yet (should
- * not happen in practice — every classroom gets one at creation — but
- * never assumed).
+ * `connectionStatus` — TASK 3's own addition, distinguishing a
+ * REVOKED relationship from a genuinely-fresh (never connected) one;
+ * both otherwise look identical (`learnerProfileId: null`) to a naive
+ * reader. Exactly two shapes, chosen for minimum disruption to every
+ * existing reader of this token's context:
+ *   - ACTIVE match found: `learnerProfileId` is the real id;
+ *     `connectionStatus` is OMITTED entirely (not stored at all — the
+ *     original, pre-existing shape, unchanged).
+ *   - REVOKED match found (and no ACTIVE one — an ACTIVE relationship,
+ *     if one exists, always wins): `learnerProfileId` stays `null`
+ *     (see ./mintHandoffEndpoint.js's own header comment on why the
+ *     revoked relationship's old learnerProfileId is deliberately
+ *     NEVER carried through here — a revoked connection must never be
+ *     silently reactivated by this path) and `connectionStatus:
+ *     'revoked'` is stored.
+ *   - No relationship at all (genuinely fresh/never connected):
+ *     `learnerProfileId: null`, `connectionStatus` OMITTED — same
+ *     shape as the original "returning student not found" case, left
+ *     untouched rather than introducing a third explicit value this
+ *     token's existing readers were never built to expect.
+ *
+ * `joinCode` — REMOVED (TASK 4). This token never stores or carries a
+ * join/invitation code of any kind, in any field, under any name — not
+ * even as an explicit `null` (confirmed by
+ * tests/functions/studentHandoff/handoffTokenRepository.emulator.test.js's
+ * own "structurally absent" assertion, which reads the raw stored
+ * document and checks for the KEY's absence, not merely a falsy
+ * value). Previously this field carried the classroom's own
+ * `classroomStudentJoinCode` through to Learning Hub's roster-claim
+ * flow as a pre-scoping convenience; per this release's explicit
+ * design decision, an unlinked/first-time student must instead request
+ * their classroom's code through its normal secure process on the
+ * Learning Hub side (manual entry), exactly like any other first-time
+ * joiner — `classroomId` alone (never a secret; it's a document id,
+ * and Learning Hub already needs it for identity resolution) is carried
+ * through instead, with no shortcut around the code requirement.
  *
  * @returns {Promise<string>} the minted tokenId
  */
-export async function mintHandoffToken(adminDb, { classroomId, studentId, learnerProfileId, joinCode }, nowMs) {
+export async function mintHandoffToken(adminDb, { classroomId, studentId, learnerProfileId, connectionStatus }, nowMs) {
   const tokenId = generateTokenId();
   const nowIso = new Date(nowMs).toISOString();
-  await adminDb.collection(COLLECTION).doc(tokenId).set({
+  const tokenData = {
     classroomId,
     studentId,
     learnerProfileId: learnerProfileId ?? null,
-    joinCode: joinCode ?? null,
     audience: HANDOFF_AUDIENCE,
     used: false,
     createdAt: nowIso,
     expiresAt: nowMs + TOKEN_TTL_MS,
-  });
+  };
+  // Only ever set when truthy ('revoked') — see this function's own
+  // header comment on why the ACTIVE/fresh cases leave this field out
+  // entirely rather than storing an explicit 'active'/'none'.
+  if (connectionStatus) {
+    tokenData.connectionStatus = connectionStatus;
+  }
+  await adminDb.collection(COLLECTION).doc(tokenId).set(tokenData);
   return tokenId;
 }
 
@@ -107,7 +129,7 @@ export async function mintHandoffToken(adminDb, { classroomId, studentId, learne
  * own header comment).
  *
  * @returns {Promise<
- *   {ok: true, classroomId: string, studentId: string, learnerProfileId: string|null, joinCode: string|null} |
+ *   {ok: true, classroomId: string, studentId: string, learnerProfileId: string|null, connectionStatus?: 'revoked'} |
  *   {ok: false}
  * >}
  */
@@ -128,13 +150,16 @@ export async function redeemHandoffToken(adminDb, tokenId, nowMs) {
 
     tx.update(ref, { used: true, usedAt: new Date(nowMs).toISOString() });
 
-    return {
+    const result = {
       ok: true,
       classroomId: data.classroomId,
       studentId: data.studentId,
       learnerProfileId: data.learnerProfileId ?? null,
-      joinCode: data.joinCode ?? null,
     };
+    if (data.connectionStatus) {
+      result.connectionStatus = data.connectionStatus;
+    }
+    return result;
   });
 }
 

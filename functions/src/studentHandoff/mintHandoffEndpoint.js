@@ -26,20 +26,50 @@
  * endpoints elsewhere in this bridge).
  *
  * RETURNING-STUDENT DETECTION: queries `learnerClassroomRelationships`
- * for an ACTIVE match on (classroomId, studentId) — the exact same
- * three-field filter
- * ../learnerVerification/activateLearnerConnection.js's own
- * `conflictingActiveQuery` and
- * ../learnerVerification/verifyLearnerConnection.js's own
- * `studentAlreadyActiveForAnotherLearner()` already use against this
- * same collection, reused here rather than invented fresh. If found,
- * its `learnerProfileId` (Learning Hub's own opaque id) is carried into
- * the minted token's context — this is the one fact that lets Learning
- * Hub recognize a RETURNING student without any re-identification step.
- * `null` otherwise — Learning Hub then routes to its existing
- * roster-claim flow, pre-scoped via this token's `classroomId`/
- * `joinCode` (see ./handoffTokenRepository.js's own header comment on
- * why `joinCode` is included at all).
+ * for every relationship matching (classroomId, studentId), regardless
+ * of status (no `.where('status', ...)` filter — widened by TASK 3;
+ * the old query only ever matched ACTIVE, which made a REVOKED
+ * relationship indistinguishable from "never connected at all," both
+ * resolving to `learnerProfileId: null`). An ACTIVE match (if present)
+ * always wins and is treated exactly as before — its `learnerProfileId`
+ * (Learning Hub's own opaque id) is carried into the minted token's
+ * context, the one fact that lets Learning Hub recognize a RETURNING
+ * student without any re-identification step. Only when NO ACTIVE
+ * match exists is a REVOKED one considered, surfaced as
+ * `connectionStatus: 'revoked'` with `learnerProfileId` left `null` —
+ * deliberately NEVER the revoked relationship's own old
+ * learnerProfileId, so this path can never, even accidentally, hand
+ * Learning Hub something it could use to silently reactivate a revoked
+ * connection (see ./handoffTokenRepository.js's own mintHandoffToken()
+ * header comment for the exact three-shape contract this produces). No
+ * relationship at all is the genuinely-fresh case — same
+ * `learnerProfileId: null` the original code always returned for it,
+ * with no `connectionStatus` field, unchanged. Learning Hub then routes
+ * to its existing roster-claim flow for both the fresh and the revoked
+ * case — this endpoint's job ends at reporting which one it is. On the
+ * Learning Hub side, `connectionStatus: 'revoked'` is expected to
+ * render a plain, non-alarming "classroom access requires teacher
+ * approval" message, never an error — and to never silently reactivate
+ * the connection itself; the only path back to ACTIVE is the teacher
+ * re-approving through ui/views/ConnectLearningHubView.js's own
+ * existing Activate mechanism, unaffected by anything in this file.
+ *
+ * This endpoint does not, and must never, touch
+ * `learnerClassroomRelationships` beyond reading its own `status`/
+ * `learnerProfileId` fields — no write of any kind happens here, so a
+ * revoked relationship can never be reactivated (silently or
+ * otherwise) merely by a student tapping "Open Learning Hub." Nothing
+ * here reads or writes any Learning Hub-owned personal data (My Words,
+ * My Concepts, or anything else a learner profile holds) — this
+ * endpoint only ever resolves which connectionStatus applies.
+ *
+ * `classroomId` ALONE is carried through for Learning Hub's roster-claim
+ * pre-scoping — TASK 4 removed `joinCode`/`classroomStudentJoinCode`
+ * from this entire path (see ./handoffTokenRepository.js's own header
+ * comment): an unlinked or revoked student must request their
+ * classroom's code through its normal secure process on the Learning
+ * Hub side, exactly like any other first-time joiner, never a
+ * shortcut carried by this token.
  *
  * RATE-LIMITED per-uid (accountable — see ./config.js's own header
  * comment for why a uid-keyed, slightly-more-generous budget than the
@@ -113,14 +143,16 @@ export async function handleMintLearningHubHandoffRequest({ authorizationHeader,
   if (!sessionLinkSnap.exists) return { httpStatus: 200, body: NOT_JOINED };
   const { studentId } = sessionLinkSnap.data();
 
-  const [classroomSnap, activeRelationshipSnap] = await Promise.all([
+  const [classroomSnap, relationshipsSnap] = await Promise.all([
     deps.adminDb.collection('classrooms').doc(classroomId).get(),
+    // No `.where('status', ...)` filter — widened by TASK 3 to fetch
+    // every relationship for this (classroomId, studentId) pair,
+    // regardless of status, so a REVOKED one can be distinguished from
+    // "never connected" below. See this file's own header comment.
     deps.adminDb
       .collection('learnerClassroomRelationships')
       .where('classroomId', '==', classroomId)
       .where('studentId', '==', studentId)
-      .where('status', '==', RELATIONSHIP_STATUS.ACTIVE)
-      .limit(1)
       .get(),
   ]);
 
@@ -130,14 +162,16 @@ export async function handleMintLearningHubHandoffRequest({ authorizationHeader,
   // closed with the same generic NOT_JOINED shape rather than throwing.
   if (!classroomSnap.exists) return { httpStatus: 200, body: NOT_JOINED };
 
-  const learnerProfileId = activeRelationshipSnap.empty ? null : activeRelationshipSnap.docs[0].data().learnerProfileId ?? null;
-  // See ./handoffTokenRepository.js's own mintHandoffToken() header
-  // comment for why carrying this one secret field through this one
-  // narrow, already-proven-joined path is a deliberate, documented
-  // exception, not an oversight.
-  const joinCode = classroomSnap.data().classroomStudentJoinCode ?? null;
+  const relationships = relationshipsSnap.docs.map((d) => d.data());
+  const activeRelationship = relationships.find((r) => r.status === RELATIONSHIP_STATUS.ACTIVE);
+  // Only considered when there is NO active relationship — an ACTIVE
+  // match always wins, matching the original behavior exactly.
+  const revokedRelationship = !activeRelationship && relationships.find((r) => r.status === RELATIONSHIP_STATUS.REVOKED);
 
-  const tokenId = await mintHandoffToken(deps.adminDb, { classroomId, studentId, learnerProfileId, joinCode }, deps.now());
+  const learnerProfileId = activeRelationship ? activeRelationship.learnerProfileId ?? null : null;
+  const connectionStatus = revokedRelationship ? 'revoked' : undefined;
+
+  const tokenId = await mintHandoffToken(deps.adminDb, { classroomId, studentId, learnerProfileId, connectionStatus }, deps.now());
 
   return {
     httpStatus: 200,

@@ -69,14 +69,20 @@ export async function handleVerifyStudentHandoffTokenRequest({ body, deps }) {
     return { httpStatus: 200, body: GENERIC_FAILURE };
   }
 
-  return {
-    httpStatus: 200,
-    body: {
-      ok: true,
-      classroomId: result.classroomId,
-      studentId: result.studentId,
-      learnerProfileId: result.learnerProfileId,
-      joinCode: result.joinCode,
-    },
+  const responseBody = {
+    ok: true,
+    classroomId: result.classroomId,
+    studentId: result.studentId,
+    learnerProfileId: result.learnerProfileId,
   };
+  // Structurally absent unless the resolved relationship was REVOKED —
+  // see ./handoffTokenRepository.js's own redeemHandoffToken() header
+  // comment. TASK 4 removed `joinCode` from this response entirely (not
+  // even as `null`) — see that same file's own mintHandoffToken()
+  // header comment.
+  if (result.connectionStatus) {
+    responseBody.connectionStatus = result.connectionStatus;
+  }
+
+  return { httpStatus: 200, body: responseBody };
 }

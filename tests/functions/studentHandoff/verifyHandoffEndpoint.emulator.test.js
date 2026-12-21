@@ -54,15 +54,34 @@ function baseDeps() {
 
 describe('handleVerifyStudentHandoffTokenRequest', () => {
   test('happy path: a valid tokenId resolves the full stored context, and burns the token', async () => {
-    const tokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: 'lp1', joinCode: 'JOIN01' }, nowMs);
+    const tokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: 'lp1' }, nowMs);
 
     const result = await handleVerifyStudentHandoffTokenRequest({ body: { tokenId }, deps: baseDeps() });
     assert.equal(result.httpStatus, 200);
-    assert.deepEqual(result.body, { ok: true, classroomId: 'c1', studentId: 's1', learnerProfileId: 'lp1', joinCode: 'JOIN01' });
+    assert.deepEqual(result.body, { ok: true, classroomId: 'c1', studentId: 's1', learnerProfileId: 'lp1' });
+  });
+
+  test('REVOKED case (TASK 3): a token minted with connectionStatus \'revoked\' resolves with that same field — never ACTIVE/returning-student', async () => {
+    const tokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: null, connectionStatus: 'revoked' }, nowMs);
+
+    const result = await handleVerifyStudentHandoffTokenRequest({ body: { tokenId }, deps: baseDeps() });
+    assert.deepEqual(result.body, { ok: true, classroomId: 'c1', studentId: 's1', learnerProfileId: null, connectionStatus: 'revoked' });
+  });
+
+  test('TASK 4 — `joinCode` is structurally absent from this endpoint\'s response for every resolution case (active/revoked/none)', async () => {
+    const activeTokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: 'lp1' }, nowMs);
+    const revokedTokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's2', learnerProfileId: null, connectionStatus: 'revoked' }, nowMs);
+    const freshTokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's3', learnerProfileId: null }, nowMs);
+
+    for (const tokenId of [activeTokenId, revokedTokenId, freshTokenId]) {
+      // eslint-disable-next-line no-await-in-loop
+      const result = await handleVerifyStudentHandoffTokenRequest({ body: { tokenId }, deps: baseDeps() });
+      assert.ok(!Object.keys(result.body).includes('joinCode'), `expected no 'joinCode' key in the response for ${tokenId}; found keys: ${Object.keys(result.body).join(', ')}`);
+    }
   });
 
   test('REPLAY: redeeming the same tokenId a second time fails, uniformly, at 200 (never 4xx — this is a domain result, not a transport error)', async () => {
-    const tokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: null, joinCode: null }, nowMs);
+    const tokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: null }, nowMs);
 
     const first = await handleVerifyStudentHandoffTokenRequest({ body: { tokenId }, deps: baseDeps() });
     assert.equal(first.body.ok, true);
@@ -73,7 +92,7 @@ describe('handleVerifyStudentHandoffTokenRequest', () => {
   });
 
   test('EXPIRY: an expired tokenId is rejected with the identical generic shape', async () => {
-    const tokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: null, joinCode: null }, nowMs);
+    const tokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: null }, nowMs);
     const result = await handleVerifyStudentHandoffTokenRequest({
       body: { tokenId },
       deps: { adminDb: db, now: () => nowMs + TOKEN_TTL_MS + 1 },

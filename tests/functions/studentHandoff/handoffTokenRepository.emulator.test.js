@@ -46,21 +46,52 @@ const NOW = Date.parse('2026-12-19T10:00:00.000Z');
 
 describe('mintHandoffToken / redeemHandoffToken', () => {
   test('happy path: a freshly-minted token redeems exactly once, returning the stored context', async () => {
-    const tokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: 'lp1', joinCode: 'JOIN01' }, NOW);
+    const tokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: 'lp1' }, NOW);
 
     const result = await redeemHandoffToken(db, tokenId, NOW + 1000);
-    assert.deepEqual(result, { ok: true, classroomId: 'c1', studentId: 's1', learnerProfileId: 'lp1', joinCode: 'JOIN01' });
+    assert.deepEqual(result, { ok: true, classroomId: 'c1', studentId: 's1', learnerProfileId: 'lp1' });
   });
 
   test('UNLINKED case: a null learnerProfileId mints and redeems as null, never coerced to any other falsy value', async () => {
-    const tokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: null, joinCode: 'JOIN01' }, NOW);
+    const tokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: null }, NOW);
     const result = await redeemHandoffToken(db, tokenId, NOW + 1000);
     assert.equal(result.ok, true);
     assert.equal(result.learnerProfileId, null);
+    assert.equal(result.connectionStatus, undefined, 'the genuinely-fresh case must never carry a connectionStatus field');
+  });
+
+  test('REVOKED case (TASK 3): mintHandoffToken with connectionStatus: \'revoked\' stores it, and redemption surfaces it back, with learnerProfileId still null', async () => {
+    const tokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: null, connectionStatus: 'revoked' }, NOW);
+    const result = await redeemHandoffToken(db, tokenId, NOW + 1000);
+    assert.deepEqual(result, { ok: true, classroomId: 'c1', studentId: 's1', learnerProfileId: null, connectionStatus: 'revoked' });
+  });
+
+  test('ACTIVE case: a resolved learnerProfileId never carries a connectionStatus field alongside it (the original, pre-TASK-3 shape, unchanged)', async () => {
+    const tokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: 'lp1' }, NOW);
+    const result = await redeemHandoffToken(db, tokenId, NOW + 1000);
+    assert.equal(result.connectionStatus, undefined);
+  });
+
+  test('TASK 4 — `joinCode` is STRUCTURALLY ABSENT from the stored token document, not merely null: the raw Firestore document has no such key at all', async () => {
+    const tokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: null }, NOW);
+    const snap = await db.collection(COLLECTION).doc(tokenId).get();
+    const keys = Object.keys(snap.data());
+    assert.ok(!keys.includes('joinCode'), `expected no 'joinCode' key at all in the stored document; found keys: ${keys.join(', ')}`);
+  });
+
+  test('TASK 4 — `joinCode` is STRUCTURALLY ABSENT from redeemHandoffToken()\'s own return value too, for every resolution case (active/revoked/none)', async () => {
+    const activeTokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: 'lp1' }, NOW);
+    const revokedTokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's2', learnerProfileId: null, connectionStatus: 'revoked' }, NOW);
+    const freshTokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's3', learnerProfileId: null }, NOW);
+
+    for (const tokenId of [activeTokenId, revokedTokenId, freshTokenId]) {
+      const result = await redeemHandoffToken(db, tokenId, NOW + 1000);
+      assert.ok(!Object.keys(result).includes('joinCode'), `expected no 'joinCode' key in the redemption result for ${tokenId}; found keys: ${Object.keys(result).join(', ')}`);
+    }
   });
 
   test('REPLAY: a second redemption of the same tokenId fails, even immediately after a successful first redemption', async () => {
-    const tokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: null, joinCode: null }, NOW);
+    const tokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: null }, NOW);
 
     const first = await redeemHandoffToken(db, tokenId, NOW + 1000);
     assert.equal(first.ok, true);
@@ -70,7 +101,7 @@ describe('mintHandoffToken / redeemHandoffToken', () => {
   });
 
   test('EXPIRY: a token redeemed after its TTL has elapsed is rejected, and is NOT marked used by the failed attempt', async () => {
-    const tokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: null, joinCode: null }, NOW);
+    const tokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: null }, NOW);
 
     const expiredAttempt = await redeemHandoffToken(db, tokenId, NOW + TOKEN_TTL_MS + 1);
     assert.deepEqual(expiredAttempt, { ok: false });
@@ -89,7 +120,6 @@ describe('mintHandoffToken / redeemHandoffToken', () => {
       classroomId: 'c1',
       studentId: 's1',
       learnerProfileId: null,
-      joinCode: null,
       audience: 'some-other-audience-v1',
       used: false,
       createdAt: new Date(NOW).toISOString(),
@@ -114,7 +144,7 @@ describe('mintHandoffToken / redeemHandoffToken', () => {
   });
 
   test('CONCURRENT RACE: two simultaneous redemptions of the same token -> exactly one succeeds', async () => {
-    const tokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: null, joinCode: null }, NOW);
+    const tokenId = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: null }, NOW);
 
     const [a, b] = await Promise.all([
       redeemHandoffToken(db, tokenId, NOW + 1000),
@@ -125,8 +155,8 @@ describe('mintHandoffToken / redeemHandoffToken', () => {
   });
 
   test('each minted tokenId is unique and high-entropy (never predictable/sequential)', async () => {
-    const tokenId1 = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: null, joinCode: null }, NOW);
-    const tokenId2 = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: null, joinCode: null }, NOW);
+    const tokenId1 = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: null }, NOW);
+    const tokenId2 = await mintHandoffToken(db, { classroomId: 'c1', studentId: 's1', learnerProfileId: null }, NOW);
     assert.notEqual(tokenId1, tokenId2);
     assert.ok(tokenId1.length >= 32);
   });
