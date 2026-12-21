@@ -378,6 +378,62 @@ test('a teacher revoking cannot simultaneously smuggle in an unrelated field cha
   );
 });
 
+test('revoking cannot claim a DIFFERENT teacher performed it', async () => {
+  // Mirrors "rejecting cannot claim a DIFFERENT teacher performed it"
+  // above exactly, for the ACTIVE -> REVOKED branch: TEACHER_A is the
+  // one genuinely authenticated and authorized for this classroom (the
+  // write would otherwise succeed), but the rule's own
+  // `request.resource.data.revokedByUid == request.auth.uid` check
+  // must still reject it the moment the recorded actor doesn't match
+  // the real caller — so a teacher can never revoke on their own
+  // authority while attributing it to someone else (e.g. a colleague,
+  // for cover, or a stale/forged client value).
+  await seedUnprivileged(async (db) => {
+    await setDoc(doc(db, 'learnerClassroomRelationships', `${LEARNER_1}_${CLASSROOM_A}`), {
+      learnerProfileId: LEARNER_1, classroomId: CLASSROOM_A, studentId: STUDENT_A1, status: 'ACTIVE', createdAt: 'now',
+    });
+  });
+  const db = asTeacherA();
+  await assertFails(
+    updateDoc(doc(db, 'learnerClassroomRelationships', `${LEARNER_1}_${CLASSROOM_A}`), {
+      status: 'REVOKED', revokedAt: 'now', revokedByUid: TEACHER_B,
+    })
+  );
+});
+
+test('a teacher CANNOT revoke a relationship whose existing status is already REJECTED or already REVOKED — ACTIVE -> REVOKED is the only starting point this rule ever accepts', async () => {
+  // The rule's `resource.data.status == 'ACTIVE'` precondition is what
+  // makes Revoke a correctly one-way, terminal action: it isn't the UI
+  // hiding the button on a REJECTED/REVOKED row that provides this
+  // guarantee (see ConnectLearningHubView.js's own renderDecidedRow),
+  // it's the database itself refusing the write regardless of what any
+  // client sends. Proven directly here against both terminal starting
+  // states, independent of the UI.
+  await seedUnprivileged(async (db) => {
+    await setDoc(doc(db, 'learnerClassroomRelationships', `${LEARNER_1}_${CLASSROOM_A}`), {
+      learnerProfileId: LEARNER_1, classroomId: CLASSROOM_A, studentId: null, status: 'REJECTED', rejectedAt: 'earlier', rejectedByUid: TEACHER_A, createdAt: 'now',
+    });
+  });
+  const dbFromRejected = asTeacherA();
+  await assertFails(
+    updateDoc(doc(dbFromRejected, 'learnerClassroomRelationships', `${LEARNER_1}_${CLASSROOM_A}`), {
+      status: 'REVOKED', revokedAt: 'now', revokedByUid: TEACHER_A,
+    })
+  );
+
+  await seedUnprivileged(async (db) => {
+    await setDoc(doc(db, 'learnerClassroomRelationships', `${LEARNER_1}_${CLASSROOM_A}`), {
+      learnerProfileId: LEARNER_1, classroomId: CLASSROOM_A, studentId: STUDENT_A1, status: 'REVOKED', revokedAt: 'earlier', revokedByUid: TEACHER_A, createdAt: 'now',
+    });
+  });
+  const dbFromRevoked = asTeacherA();
+  await assertFails(
+    updateDoc(doc(dbFromRevoked, 'learnerClassroomRelationships', `${LEARNER_1}_${CLASSROOM_A}`), {
+      status: 'REVOKED', revokedAt: 'now', revokedByUid: TEACHER_A,
+    })
+  );
+});
+
 test('a teacher can read relationships for their own classroom via a properly classroomId-filtered query (safe list pattern)', async () => {
   await seedUnprivileged(async (db) => {
     await setDoc(doc(db, 'learnerClassroomRelationships', `${LEARNER_1}_${CLASSROOM_A}`), {

@@ -110,6 +110,23 @@ test('buildClassroomReport: an incomplete notebook is reported in exclusionDetai
   assert.match(report.exclusionDetail.incomplete[0].reason, /not submitted or returned\/incomplete/);
 });
 
+test('buildClassroomReport: a pending absence is reported in exclusionDetail.pendingAbsence, never in exclusionDetail.incomplete or proposedAwards', () => {
+  const { classroom, student } = buildClassroomWithStudent();
+  for (let i = 0; i < 4; i += 1) {
+    const cp = addHistoricalCheckpoint(classroom, { title: `Unit ${i + 1}` });
+    checkpointService.setSubmission(cp, student.id, { status: 'submitted', submittedDate: '2026-08-20' });
+    checkpointService.setReview(cp, student.id, { status: 'complete', reviewedDate: '2026-08-21' });
+  }
+  const absentCp = addHistoricalCheckpoint(classroom, { title: 'Unit 5' });
+  checkpointService.markAbsent(classroom, absentCp, student.id, { absenceDate: '2026-08-20' });
+
+  const report = buildClassroomReport(classroom);
+  assert.equal(report.proposedAwardCount_notebookPairs, 0);
+  assert.equal(report.excludedBecauseIncomplete_notebookPairs, 0, 'a pending absence must never be reported as a submission failure');
+  assert.equal(report.excludedBecausePendingAbsence_notebookPairs, 1);
+  assert.match(report.exclusionDetail.pendingAbsence[0].reason, /awaiting submission after a recorded absence/);
+});
+
 test('buildClassroomReport: below the 5-checkpoint minimum is reported distinctly from "incomplete"', () => {
   const { classroom, student } = buildClassroomWithStudent();
   buildFullyEligibleNotebook(classroom, student, 3);

@@ -139,6 +139,7 @@ function buildClassroomReport(classroom, registry = {}) {
     proposedEligibleStudentCount: eligibleStudentIds.size,
     proposedAwardCount_notebookPairs: audit.eligible.length,
     excludedBecauseIncomplete_notebookPairs: audit.incomplete.length,
+    excludedBecausePendingAbsence_notebookPairs: audit.pendingAbsence.length,
     excludedBecauseBelowFiveCheckpointMinimum_notebookPairs: audit.belowMinimumCheckpoints.length,
     excludedBecauseInsufficientEvidence_notebookPairs: audit.insufficientEvidence.length,
     alreadyRecognized_notebookPairs: audit.alreadyRecognized.length,
@@ -153,6 +154,7 @@ function buildClassroomReport(classroom, registry = {}) {
     })),
     exclusionDetail: {
       incomplete: audit.incomplete.map((e) => ({ studentId: e.studentId, studentName: e.studentName, subjectId: e.subjectId, notebookTypeId: e.notebookTypeId, reason: `${e.completeness.notCountingCount} of ${e.completeness.totalRequired} required checkpoints not submitted or returned/incomplete` })),
+      pendingAbsence: audit.pendingAbsence.map((e) => ({ studentId: e.studentId, studentName: e.studentName, subjectId: e.subjectId, notebookTypeId: e.notebookTypeId, reason: `${e.completeness.pendingAbsenceCount} of ${e.completeness.totalRequired} required checkpoints awaiting submission after a recorded absence -- not a submission failure, still outstanding` })),
       belowMinimumCheckpoints: audit.belowMinimumCheckpoints.map((e) => ({ studentId: e.studentId, studentName: e.studentName, subjectId: e.subjectId, notebookTypeId: e.notebookTypeId, reason: `only ${e.completeness.totalRequired} checkpoint(s) created before the cutoff -- below the 5-checkpoint minimum` })),
       insufficientEvidence: audit.insufficientEvidence.map((e) => ({ studentId: e.studentId, studentName: e.studentName, subjectId: e.subjectId, notebookTypeId: e.notebookTypeId, reason: `${e.completeness.insufficientEvidenceCount} checkpoint(s) have a missing/unparseable createdAt -- cannot reliably classify as before or after the cutoff, never guessed` })),
       alreadyRecognized: audit.alreadyRecognized.map((e) => ({ studentId: e.studentId, studentName: e.studentName, subjectId: e.subjectId, notebookTypeId: e.notebookTypeId, reason: 'a Founding Recognition entry already exists for this exact notebook -- applying again would be skipped as a duplicate' })),

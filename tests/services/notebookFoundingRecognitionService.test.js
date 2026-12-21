@@ -137,6 +137,40 @@ test('computeHistoricalCompletenessForNotebook: a checkpoint explicitly reviewed
   assert.equal(result.isHistoricallyComplete, false);
 });
 
+test('computeHistoricalCompletenessForNotebook: a checkpoint the student was absent for is neutral -- never counted as not_submitted, but still blocks completeness until resolved', () => {
+  const { classroom, student } = buildClassroomWithStudent();
+  const checkpoints = [];
+  for (let i = 0; i < 5; i += 1) checkpoints.push(addHistoricalCheckpoint(classroom, { title: `Unit ${i + 1}` }));
+  checkpoints.slice(0, 4).forEach((cp) => {
+    submit(cp, student.id, '2026-08-20');
+    review(cp, student.id, 'complete');
+  });
+  checkpointService.markAbsent(classroom, checkpoints[4], student.id, { absenceDate: '2026-08-20' });
+
+  const result = notebookFoundingRecognitionService.computeHistoricalCompletenessForNotebook(classroom, SUBJECT_ID, NOTEBOOK_TYPE_ID, student.id);
+  assert.equal(result.notCountingCount, 0, 'absence must never be folded into the submission-failure count');
+  assert.equal(result.pendingAbsenceCount, 1);
+  assert.equal(result.checkpointResults[4].status, 'pending_absence');
+  assert.equal(result.isHistoricallyComplete, false, 'still genuinely outstanding, so not complete yet -- but not because of a failure');
+});
+
+test('computeHistoricalCompletenessForNotebook: an absence later resolved by submission is no longer pending, and completeness recalculates correctly', () => {
+  const { classroom, student } = buildClassroomWithStudent();
+  const checkpoints = [];
+  for (let i = 0; i < 5; i += 1) checkpoints.push(addHistoricalCheckpoint(classroom, { title: `Unit ${i + 1}` }));
+  checkpoints.slice(0, 4).forEach((cp) => {
+    submit(cp, student.id, '2026-08-20');
+    review(cp, student.id, 'complete');
+  });
+  checkpointService.markAbsent(classroom, checkpoints[4], student.id, { absenceDate: '2026-08-20' });
+  submit(checkpoints[4], student.id, '2026-08-25');
+  review(checkpoints[4], student.id, 'complete');
+
+  const result = notebookFoundingRecognitionService.computeHistoricalCompletenessForNotebook(classroom, SUBJECT_ID, NOTEBOOK_TYPE_ID, student.id);
+  assert.equal(result.pendingAbsenceCount, 0);
+  assert.equal(result.isHistoricallyComplete, true);
+});
+
 test('computeHistoricalCompletenessForNotebook: an incomplete review later CORRECTED to complete counts -- current state is read, not a stale snapshot', () => {
   const { classroom, student } = buildClassroomWithStudent();
   const checkpoints = [];

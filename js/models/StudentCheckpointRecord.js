@@ -9,8 +9,67 @@
  * describes, applied concretely here — mirrors models/Goal.js's own
  * "no row until something is actually entered" pattern.
  *
- * `submissionStatus` — 'not_submitted' | 'submitted'.
+ * `submissionStatus` — 'not_submitted' | 'submitted' | 'absent_awaiting_submission'.
  * `reviewStatus` — 'not_reviewed' | 'complete' | 'incomplete'.
+ *
+ * ABSENCE (2026-11-29 addition) — 'absent_awaiting_submission' marks a
+ * student who was absent when this checkpoint was due. It is a THIRD,
+ * independent value of `submissionStatus` (never a flag layered on top
+ * of 'not_submitted') because it must never be classified, displayed,
+ * or counted as a failure to submit (see
+ * services/checkpointService.js's own getCheckpointSummary() and
+ * services/notebookStatusService.js's own classifyCheckpoint()).
+ *
+ * `absenceDate` — the LAST school day the student was absent for this
+ * checkpoint (never the first day of a multi-day absence — see
+ * checkpointService.js's own computeRevisedDueDate() header comment for
+ * exactly why that distinction matters, and
+ * ui/views/NotebookCheckpointsView.js's "Last day absent" field label/
+ * helper text, which exists specifically to steer a teacher toward
+ * entering the right one). Like `submittedDate`/`reviewedDate` below, a
+ * directly-correctable scalar fact, not derived from `history`. Left in
+ * place (never nulled) once set, even after the record later resolves
+ * to 'submitted' or 'not_submitted' — a historical fact about this
+ * checkpoint, and the reason isLate() (see checkpointService.js) treats
+ * any record that was ever marked absent as never late, regardless of
+ * how long submission ultimately took.
+ *
+ * `revisedDueDate` (2026-12-02 correction — this comment previously,
+ * incorrectly, said this field stays `null` pending a future attendance
+ * integration; that was already stale the moment the computation below
+ * shipped) — this student's own individual revised deadline, computed
+ * and stored by checkpointService.js's own markAbsent() every time it
+ * is called, via computeRevisedDueDate() (schoolCalendarService's
+ * getNextWorkingDate() from the day after `absenceDate`, so weekends
+ * and holidays are genuinely skipped). ClassMate still has no general
+ * per-student daily attendance feed to auto-detect "the student's first
+ * day back" — that remains a real product decision, not an oversight —
+ * so this is always derived from whichever `absenceDate` the teacher
+ * entered, never from an independent attendance signal. Deliberately
+ * NOT read by isLate() — see that function's own comment for why an
+ * eventual on-return submission is never retroactively penalized
+ * against it; it is instead the explicit, enforceable signal
+ * isRevisedDeadlinePassed() reads while the obligation is STILL open.
+ *
+ * `history` — append-only audit trail, mirroring
+ * services/workRequestService.js's own established
+ * `entry.history.push({status, date})` convention (the only existing
+ * audit-trail precedent in this codebase), extended with
+ * `previousStatus`/`newStatus`/`changedBy`/the due dates in effect at
+ * the time. An entry is appended for every genuine submission-status
+ * transition AND (2026-12-02 correction) for every genuine correction to
+ * `absenceDate`/`revisedDueDate` even when `submissionStatus` itself
+ * stays 'absent_awaiting_submission' (a teacher moving the known
+ * last-absent-day forward, or correcting it, changes what the
+ * obligation actually requires, and must be just as auditable — see
+ * checkpointService.js's own markAbsent() comment) — each such entry
+ * also carries `previousAbsenceDate`/`absenceDate` and
+ * `previousRevisedDueDate`/`revisedDueDate` alongside
+ * `previousStatus`/`newStatus`. Never rewritten or trimmed — a
+ * correction (e.g. Absent -> Not Submitted, or Absent with one date ->
+ * Absent with a later date) appends a new entry; it never edits or
+ * removes the entry that recorded the original fact. An identical
+ * re-save (nothing actually changed) appends nothing at all.
  *
  * These are genuinely two independent dimensions, per explicit
  * product decision — but NOT every combination is valid. Exactly
@@ -96,6 +155,9 @@ export function createStudentCheckpointRecord({
   reviewedDate = null,
   teacherNote = '',
   badgeAwards = [],
+  absenceDate = null,
+  revisedDueDate = null,
+  history = [],
   updatedAt,
 } = {}) {
   return {
@@ -107,6 +169,9 @@ export function createStudentCheckpointRecord({
     reviewedDate,
     teacherNote,
     badgeAwards,
+    absenceDate,
+    revisedDueDate,
+    history,
     updatedAt: updatedAt || getCurrentIsoDate(),
   };
 }
