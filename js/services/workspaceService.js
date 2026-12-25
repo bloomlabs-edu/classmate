@@ -698,6 +698,45 @@ export function createJoinCodeMapping(code, classroomId, role) {
 }
 
 /**
+ * Self-heal variant of createJoinCodeMapping() above — same underlying
+ * write, for the specific case where the mapping may ALREADY correctly
+ * exist (see ui/views/StudentAccessView.js's own Copy-button handler
+ * for why this is called on every copy, not just first generation, to
+ * repair classrooms whose mapping was never created at all — see that
+ * file's own header comment on the real incident this fixes).
+ *
+ * firestore.rules' own joinCodes/{code} match block allows `create`
+ * unconditionally for any authenticated user, but denies `update`
+ * unconditionally too (`allow update, delete: if false`) — proven,
+ * not assumed, via the real Rules Emulator: this is also exactly what
+ * makes an EXISTING mapping impossible to hijack/redirect by anyone,
+ * including the classroom's own owner calling this same function again
+ * (see tests/rules/joinCodesReadSecurity.rules.test.js). Firestore
+ * classifies a plain setDoc() on a document that already exists as an
+ * `update`, so re-issuing an already-correct mapping here ALWAYS fails
+ * with `permission-denied` — this is the expected, intentional
+ * create-only no-op, not a real error, and must never be logged as
+ * one. An existence check to skip the write entirely was considered
+ * and deliberately rejected: joinCodes/{code} IS readable
+ * (`allow read: if request.auth != null`), but studentJoinCodes/{code}
+ * (repairStudentJoinCodeMapping() below) is not (`allow read: if
+ * false`) — a read-then-skip approach would only work for one of the
+ * two codes, so this function instead classifies the write's own
+ * result uniformly for both, keeping the two self-heal paths
+ * consistent rather than optimizing one at the cost of symmetry.
+ *
+ * Any OTHER error code (network failure, 'unavailable', a genuinely
+ * unauthenticated caller, etc.) is NOT the expected case and is still
+ * logged distinctly — this never silently swallows a real problem.
+ */
+export function repairJoinCodeMapping(code, classroomId, role) {
+  repository.createJoinCodeMapping(code, classroomId, role).catch((error) => {
+    if (error && error.code === 'permission-denied') return; // expected: mapping already exists and is already correct — create-only rules deny the resulting update, by design
+    console.error('[workspaceService] Unexpected failure repairing join code mapping:', error);
+  });
+}
+
+/**
  * Every role a join code is ever allowed to grant a SELF-joining user —
  * matches firestore.rules' own isSelfOnlyJoin() allowlist exactly (keep
  * both in sync). Deliberately never OWNER/VIEWER/STUDENT/PARENT/
@@ -789,6 +828,23 @@ export async function joinClassroomByCode(code, uid, displayName) {
 export function createStudentJoinCodeMapping(code, classroomId) {
   repository.createStudentJoinCodeMapping(code, classroomId).catch((error) => {
     console.error('[workspaceService] Failed to create student join code mapping:', error);
+  });
+}
+
+/**
+ * Self-heal variant of createStudentJoinCodeMapping() above — see
+ * repairJoinCodeMapping()'s own header comment for the full reasoning
+ * (identical create-only rule shape, identical expected-no-op
+ * classification, identical rejection of a read-then-skip approach for
+ * consistency with the co-teacher code's own self-heal path, even
+ * though studentJoinCodes/{code} genuinely cannot be read at all —
+ * `allow read: if false` — so no existence check could ever be built
+ * here regardless).
+ */
+export function repairStudentJoinCodeMapping(code, classroomId) {
+  repository.createStudentJoinCodeMapping(code, classroomId).catch((error) => {
+    if (error && error.code === 'permission-denied') return; // expected: mapping already exists and is already correct — create-only rules deny the resulting update, by design
+    console.error('[workspaceService] Unexpected failure repairing student join code mapping:', error);
   });
 }
 

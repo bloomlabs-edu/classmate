@@ -179,3 +179,58 @@ describe('studentJoinCodes/{code} — tightened read rule, proven inert for ever
     await assertFails(setDoc(doc(asSignedIn(TEACHER_A), 'studentJoinCodes', 'STU123'), { classroomId: 'hacked' }, { merge: true }));
   });
 });
+
+// --------------------------------------------------------------------
+// PR #35 Medium finding: the Copy/Share self-heal writes
+// (workspaceService.js's repairJoinCodeMapping()/
+// repairStudentJoinCodeMapping()) are a plain setDoc() against these
+// same create-only collections — these tests prove, against the real
+// rules (not merely asserted), the two properties that fix's design
+// depends on: a genuinely missing mapping can still be created fresh
+// (self-heal works), and an already-existing mapping can never be
+// redirected to a different classroom by anyone, including by another
+// classroom's own teacher — Firestore classifies a setDoc() against an
+// existing document as an update, and `allow update, delete: if false`
+// denies it unconditionally regardless of who the caller is.
+// --------------------------------------------------------------------
+
+describe('mapping repair self-heal (PR #35) — create-only semantics proven for both collections', () => {
+  const CLASSROOM_B = 'classroom-b';
+  const TEACHER_B = 'teacher-b-uid';
+
+  test('joinCodes: a genuinely missing mapping can still be created fresh (the real self-heal case)', async () => {
+    await assertSucceeds(setDoc(doc(asSignedIn(TEACHER_A), 'joinCodes', 'FRESH1'), { classroomId: CLASSROOM_A, role: 'teacher' }));
+  });
+
+  test('studentJoinCodes: a genuinely missing mapping can still be created fresh (the real self-heal case)', async () => {
+    await assertSucceeds(setDoc(doc(asSignedIn(TEACHER_A), 'studentJoinCodes', 'FRESH2'), { classroomId: CLASSROOM_A }));
+  });
+
+  test('joinCodes: an existing mapping owned by classroom A cannot be redirected to classroom B by classroom B\'s own teacher', async () => {
+    await assertFails(
+      setDoc(doc(asSignedIn(TEACHER_B), 'joinCodes', 'JOINCO'), { classroomId: CLASSROOM_B, role: 'teacher' })
+    );
+    const snap = await withAdminSdk((db) => getDoc(doc(db, 'joinCodes', 'JOINCO')));
+    assert.equal(snap.data().classroomId, CLASSROOM_A, 'the mapping must still point at its original, legitimate classroom');
+  });
+
+  test('studentJoinCodes: an existing mapping owned by classroom A cannot be redirected to classroom B by classroom B\'s own teacher', async () => {
+    await assertFails(
+      setDoc(doc(asSignedIn(TEACHER_B), 'studentJoinCodes', 'STU123'), { classroomId: CLASSROOM_B })
+    );
+    const snap = await withAdminSdk((db) => getDoc(doc(db, 'studentJoinCodes', 'STU123')));
+    assert.equal(snap.data().classroomId, CLASSROOM_A, 'the mapping must still point at its original, legitimate classroom');
+  });
+
+  test('joinCodes: re-issuing the SAME, already-correct mapping (the common repair call on an already-working classroom) also fails — proving the repair function must treat this denial as an expected no-op, not log it as an error', async () => {
+    await assertFails(
+      setDoc(doc(asSignedIn(TEACHER_A), 'joinCodes', 'JOINCO'), { classroomId: CLASSROOM_A, role: 'teacher' })
+    );
+  });
+
+  test('studentJoinCodes: re-issuing the SAME, already-correct mapping also fails, for the identical reason', async () => {
+    await assertFails(
+      setDoc(doc(asSignedIn(TEACHER_A), 'studentJoinCodes', 'STU123'), { classroomId: CLASSROOM_A })
+    );
+  });
+});

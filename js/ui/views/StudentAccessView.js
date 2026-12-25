@@ -331,12 +331,20 @@ function createInviteStudentsTile(classroom, rerender) {
  * Deliberately called only from an explicit user action (Share/Copy
  * Code above), never unconditionally during render — see this file's
  * own established convention (a render function must only ever read).
- * createStudentJoinCodeMapping() is a safe, idempotent setDoc() — this
- * never changes, rotates, or regenerates the code itself.
+ * Never changes, rotates, or regenerates the code itself.
+ *
+ * Uses workspaceService's repairStudentJoinCodeMapping() (not plain
+ * createStudentJoinCodeMapping(), which the "Generate Classroom Code"
+ * button above still uses for an actually-new code) — see that
+ * function's own header comment: for the common case where this
+ * mapping already exists and is already correct, firestore.rules'
+ * create-only model means this write always fails with
+ * permission-denied, which is the expected, intentional outcome here,
+ * not a real error, and must not be logged as one.
  */
 function ensureStudentJoinCodeMapping(classroom) {
   if (!classroom.classroomStudentJoinCode) return;
-  workspaceService.createStudentJoinCodeMapping(classroom.classroomStudentJoinCode, classroom.id);
+  workspaceService.repairStudentJoinCodeMapping(classroom.classroomStudentJoinCode, classroom.id);
 }
 
 /**
@@ -406,8 +414,16 @@ function createInviteCoTeacherTile(classroom, currentUser, rerender) {
     // by the Program Manager tile below, and this fix is scoped to the
     // two surfaces with a confirmed or directly-analogous gap, not a
     // broader change to shared invitation UI.
+    //
+    // repairJoinCodeMapping(), not createJoinCodeMapping() (which the
+    // "Generate Classroom ID" button above still uses for an
+    // actually-new code) — see workspaceService.js's own header comment
+    // on that function for why: this mapping already existing and
+    // already being correct is the common case here, and create-only
+    // rules make that an expected, silent permission-denied no-op, not
+    // a real error.
     if (classroom.classroomJoinCode) {
-      workspaceService.createJoinCodeMapping(classroom.classroomJoinCode, classroom.id, MEMBER_ROLES.TEACHER);
+      workspaceService.repairJoinCodeMapping(classroom.classroomJoinCode, classroom.id, MEMBER_ROLES.TEACHER);
     }
     try {
       await navigator.clipboard.writeText(classroom.classroomJoinCode);

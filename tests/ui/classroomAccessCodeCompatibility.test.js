@@ -24,6 +24,18 @@
  * functions (createStudentJoinCodeMapping, createJoinCodeMapping, save)
  * would otherwise perform REAL Firestore writes against whatever
  * project firebaseConfig.js defaults to, which this test must never do.
+ *
+ * Self-heal call sites (Copy/Share below) now call the repair* variants
+ * (repairStudentJoinCodeMapping, repairJoinCodeMapping), not the plain
+ * create* ones — see workspaceService.js's own header comment on
+ * repairJoinCodeMapping() for why: a plain create* setDoc() on a
+ * mapping that already correctly exists is classified by Firestore as
+ * an update, which firestore.rules' create-only model unconditionally
+ * denies — an expected no-op, not a real error, that a naive retry of
+ * create* would instead surface as a permission-denied log on every
+ * single Copy/Share click for any already-working classroom. The
+ * create* functions remain in this stub because the "Generate" buttons
+ * (first-generation, a genuinely different path) still call them.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -62,6 +74,12 @@ const WORKSPACE_SERVICE_STUB = `
   }
   export function createJoinCodeMapping(code, classroomId, role) {
     window.__testHooks.calls.createJoinCodeMapping.push({ code, classroomId, role });
+  }
+  export function repairStudentJoinCodeMapping(code, classroomId) {
+    window.__testHooks.calls.repairStudentJoinCodeMapping.push({ code, classroomId });
+  }
+  export function repairJoinCodeMapping(code, classroomId, role) {
+    window.__testHooks.calls.repairJoinCodeMapping.push({ code, classroomId, role });
   }
   export function createVisitorAccess() {}
   export function revokeVisitorAccess() { return Promise.resolve(); }
@@ -102,7 +120,13 @@ async function renderAndInteract(run) {
   return page.evaluate(
     async ({ runSrc, classroom }) => {
       window.__testHooks = {
-        calls: { save: [], createStudentJoinCodeMapping: [], createJoinCodeMapping: [] },
+        calls: {
+          save: [],
+          createStudentJoinCodeMapping: [],
+          createJoinCodeMapping: [],
+          repairStudentJoinCodeMapping: [],
+          repairJoinCodeMapping: [],
+        },
       };
       const { renderStudentAccessView } = await import('/js/ui/views/StudentAccessView.js');
       const container = document.createElement('div');
@@ -136,8 +160,9 @@ test('clicking "Copy Code" on the Invite Students tile self-heals the studentJoi
       return { calls: window.__testHooks.calls };
     })`
   );
-  assert.equal(outcome.calls.createStudentJoinCodeMapping.length, 1, 'must ensure the mapping exists on Copy Code');
-  assert.deepEqual(outcome.calls.createStudentJoinCodeMapping[0], { code: 'ZW4R4C', classroomId: 'test-classroom-1' });
+  assert.equal(outcome.calls.repairStudentJoinCodeMapping.length, 1, 'must attempt to repair the mapping on Copy Code');
+  assert.deepEqual(outcome.calls.repairStudentJoinCodeMapping[0], { code: 'ZW4R4C', classroomId: 'test-classroom-1' });
+  assert.equal(outcome.calls.createStudentJoinCodeMapping.length, 0, 'Copy Code must use the repair variant, not re-run first-generation create');
 });
 
 test('clicking "Share with Students" also self-heals the studentJoinCodes mapping', async () => {
@@ -150,7 +175,7 @@ test('clicking "Share with Students" also self-heals the studentJoinCodes mappin
       return { calls: window.__testHooks.calls };
     })`
   );
-  assert.equal(outcome.calls.createStudentJoinCodeMapping.length, 1);
+  assert.equal(outcome.calls.repairStudentJoinCodeMapping.length, 1);
 });
 
 test('clicking "Copy Code" on the Co-Teacher tile self-heals the joinCodes mapping for the co-teacher code', async () => {
@@ -164,8 +189,9 @@ test('clicking "Copy Code" on the Co-Teacher tile self-heals the joinCodes mappi
       return { calls: window.__testHooks.calls };
     })`
   );
-  assert.equal(outcome.calls.createJoinCodeMapping.length, 1, 'must ensure the co-teacher mapping exists on Copy Code');
-  assert.equal(outcome.calls.createJoinCodeMapping[0].code, 'R775Q6');
+  assert.equal(outcome.calls.repairJoinCodeMapping.length, 1, 'must attempt to repair the co-teacher mapping on Copy Code');
+  assert.equal(outcome.calls.repairJoinCodeMapping[0].code, 'R775Q6');
+  assert.equal(outcome.calls.createJoinCodeMapping.length, 0, 'Copy Code must use the repair variant, not re-run first-generation create');
 });
 
 test('rendering the Invite Students tile alone (no interaction) never writes anything — self-heal is action-triggered only, never a render side effect', async () => {
@@ -177,6 +203,8 @@ test('rendering the Invite Students tile alone (no interaction) never writes any
   );
   assert.equal(outcome.calls.createStudentJoinCodeMapping.length, 0);
   assert.equal(outcome.calls.createJoinCodeMapping.length, 0);
+  assert.equal(outcome.calls.repairStudentJoinCodeMapping.length, 0);
+  assert.equal(outcome.calls.repairJoinCodeMapping.length, 0);
   assert.equal(outcome.calls.save.length, 0);
 });
 
