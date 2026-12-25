@@ -194,24 +194,34 @@ export function stopClassroomSubscription() {
 }
 
 /**
- * Resolves the classroom/student/team for a given student profile
- * reference — defaults to whatever's currently active on this device
- * (studentDeviceService.getActiveProfile()), but accepts an explicit
- * one too, so a caller can validate a profile *before* committing to
- * it as active (see
- * ui/student-portal/onboarding/StudentDeviceFlow.js's startup
- * validation, which checks a profile is still real before ever
- * calling setActiveProfile() on it).
+ * Shared read path for both loadCurrentStudentAndClassroom() and
+ * validateApprovedProfile() below — resolves the classroom document
+ * for a given profile, distinguishing three outcomes explicitly rather
+ * than collapsing them all to one signal:
  *
- * Returns null — never throws, never fabricates a value — for a
- * missing profile, a deleted classroom, or a student no longer on the
- * roster. This is the one place both "get today's data" and "is this
- * stale session still valid" share the same real check, rather than
- * two separate implementations that could drift apart.
+ *   - { ok: true, classroom } — a real classroom document was read.
+ *   - { ok: false, reason: 'not-found' } — no profile, no slot, or the
+ *     read legitimately returned nothing (classroom deleted).
+ *   - { ok: false, reason: 'permission-denied' } — the read itself was
+ *     REJECTED by firestore.rules. As of the studentSessionLinks-based
+ *     `get` rule (see docs/architecture/CLASSROOM_READ_SECURITY_REMEDIATION.md),
+ *     this now has a real, expected cause beyond "something is broken":
+ *     a device approved BEFORE that rule shipped has a locally-stored
+ *     profile but no server-side studentSessionLinks/{uid} document —
+ *     confirmStudentJoin() is the only thing that ever creates one, and
+ *     it didn't exist yet when that device first joined. This is
+ *     distinct from 'not-found' specifically so callers can tell a
+ *     genuinely gone classroom apart from a stale pre-migration session
+ *     that just needs the student to reconnect.
+ *
+ * Any OTHER error (network failure, 'unavailable', etc.) is
+ * deliberately NOT caught here — it propagates to the caller instead of
+ * being folded into either "not found" case. Treating every failure as
+ * "stale, please rejoin" would silently destroy a perfectly valid local
+ * profile over what might be a transient blip; only the one specific,
+ * understood rule-rejection case is reinterpreted.
  */
-export async function loadCurrentStudentAndClassroom(profile = studentDeviceService.getActiveProfile()) {
-  if (!profile) return null;
-
+async function _resolveClassroomForProfile(profile) {
   // Use the live, subscribed snapshot only when resolving the
   // device's own currently-active profile — compared by value
   // (classroomId + studentId), never by reference, since
@@ -224,27 +234,93 @@ export async function loadCurrentStudentAndClassroom(profile = studentDeviceServ
   const isActiveProfile =
     activeProfile && activeProfile.classroomId === profile.classroomId && activeProfile.studentId === profile.studentId;
 
-  let classroom;
   if (isActiveProfile && subscribedClassroomId === profile.classroomId) {
-    classroom = liveClassroom;
-  } else {
-    // REMEDIATED (see docs/architecture/CLASSROOM_READ_SECURITY_REMEDIATION.md):
-    // a genuine student read — including THIS validation read, which
-    // runs for a profile that isn't the live-subscribed one yet (e.g.
-    // StudentDeviceFlow.js's own startup validation of a resuming
-    // profile) — must go through that profile's own per-slot Firestore
-    // instance so its anonymous uid is actually on the wire for
-    // firestore.rules' own studentSessionLinks check. See
-    // workspaceService.getClassroomOnceAsStudent()'s own comment.
-    const slotIndex = studentDeviceService.getSlotForStudent(profile.studentId);
-    classroom = slotIndex === null ? null : await workspaceService.getClassroomOnceAsStudent(profile.classroomId, slotIndex);
+    return liveClassroom ? { ok: true, classroom: liveClassroom } : { ok: false, reason: 'not-found' };
   }
-  if (!classroom) return null;
 
-  const found = studentService.findStudentInClassroom(classroom, profile.studentId);
+  // REMEDIATED (see docs/architecture/CLASSROOM_READ_SECURITY_REMEDIATION.md):
+  // a genuine student read — including THIS validation read, which
+  // runs for a profile that isn't the live-subscribed one yet (e.g.
+  // StudentDeviceFlow.js's own startup validation of a resuming
+  // profile) — must go through that profile's own per-slot Firestore
+  // instance so its anonymous uid is actually on the wire for
+  // firestore.rules' own studentSessionLinks check. See
+  // workspaceService.getClassroomOnceAsStudent()'s own comment.
+  const slotIndex = studentDeviceService.getSlotForStudent(profile.studentId);
+  if (slotIndex === null) return { ok: false, reason: 'not-found' };
+
+  let classroom;
+  try {
+    classroom = await workspaceService.getClassroomOnceAsStudent(profile.classroomId, slotIndex);
+  } catch (error) {
+    if (error && error.code === 'permission-denied') {
+      return { ok: false, reason: 'permission-denied' };
+    }
+    throw error;
+  }
+  return classroom ? { ok: true, classroom } : { ok: false, reason: 'not-found' };
+}
+
+/**
+ * Resolves the classroom/student/team for a given student profile
+ * reference — defaults to whatever's currently active on this device
+ * (studentDeviceService.getActiveProfile()), but accepts an explicit
+ * one too, so a caller can validate a profile *before* committing to
+ * it as active (see
+ * ui/student-portal/onboarding/StudentDeviceFlow.js's startup
+ * validation, which checks a profile is still real before ever
+ * calling setActiveProfile() on it).
+ *
+ * Returns null for a missing profile, a deleted classroom, a student
+ * no longer on the roster, OR a permission-denied read (see
+ * _resolveClassroomForProfile()'s own comment on why that case is now
+ * possible and expected) — this function's own contract is unchanged
+ * from before that case existed: every one of its many existing
+ * callers already treats null as "no current data," so folding the new
+ * case into the same signal here is the backward-compatible choice.
+ * Callers that need to tell "deleted" apart from "needs to reconnect"
+ * (today, only StudentDeviceFlow.js) should use
+ * validateApprovedProfile() instead. An unexpected (non-permission)
+ * error still propagates — never silently swallowed as "no data" here
+ * either.
+ */
+export async function loadCurrentStudentAndClassroom(profile = studentDeviceService.getActiveProfile()) {
+  if (!profile) return null;
+
+  const result = await _resolveClassroomForProfile(profile);
+  if (!result.ok) return null;
+
+  const found = studentService.findStudentInClassroom(result.classroom, profile.studentId);
   if (!found) return null;
 
-  return { classroom, student: found.student, team: found.team };
+  return { classroom: result.classroom, student: found.student, team: found.team };
+}
+
+/**
+ * The StudentDeviceFlow.js-specific counterpart to
+ * loadCurrentStudentAndClassroom() above — same underlying read, but
+ * reports WHY a profile is no longer usable instead of collapsing
+ * every case to null, so the device-flow UI can show an accurate
+ * message (and only clear the locally-approved profile for the two
+ * cases that genuinely warrant it) rather than treating a stale
+ * pre-migration session the same as a deleted classroom.
+ *
+ * Returns { valid: true, classroom, student, team } or
+ * { valid: false, reason: 'not-found' | 'permission-denied' }. An
+ * unexpected error still propagates uncaught — the caller is expected
+ * to handle that separately from both of these known, expected
+ * "the approved profile can't be resumed" outcomes.
+ */
+export async function validateApprovedProfile(profile) {
+  if (!profile) return { valid: false, reason: 'not-found' };
+
+  const result = await _resolveClassroomForProfile(profile);
+  if (!result.ok) return { valid: false, reason: result.reason };
+
+  const found = studentService.findStudentInClassroom(result.classroom, profile.studentId);
+  if (!found) return { valid: false, reason: 'not-found' };
+
+  return { valid: true, classroom: result.classroom, student: found.student, team: found.team };
 }
 
 export async function getCurrentStudentProfile() {

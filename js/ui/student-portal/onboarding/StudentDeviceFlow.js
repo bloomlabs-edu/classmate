@@ -48,9 +48,40 @@
 import * as studentDeviceService from '../../../services/studentDeviceService.js';
 import * as studentAuthService from '../../../services/studentAuthService.js';
 import * as studentJoinService from '../../../services/studentJoinService.js';
-import { loadCurrentStudentAndClassroom } from '../../../services/studentPortalDataService.js';
+import { validateApprovedProfile } from '../../../services/studentPortalDataService.js';
 import { renderStudentJoinClassroomView } from './StudentJoinClassroomView.js';
 import { renderStudentRosterPickerView } from './StudentRosterPickerView.js';
+
+/**
+ * A genuinely unexpected failure validating an approved profile — NOT
+ * "classroom gone" and NOT "needs to reconnect" (see
+ * validateApprovedProfile()'s own header comment on why those two are
+ * deliberately distinguished from everything else). Shown instead of
+ * leaving the click with no visible response at all; does NOT touch
+ * this device's approved-profile storage, since we don't actually know
+ * anything is wrong with it — this could be a transient network
+ * failure, and clearing a valid profile over that would be destructive
+ * for no reason. "Try Again" simply re-runs the same flow from the top.
+ */
+function renderDeviceFlowError(container, { onRetry }) {
+  container.innerHTML = '';
+  const wrapper = document.createElement('div');
+  wrapper.className = 'student-device-flow__error';
+
+  const notice = document.createElement('p');
+  notice.className = 'student-device-flow__error-notice';
+  notice.textContent = "We couldn't check your classroom connection right now. Please try again.";
+  wrapper.appendChild(notice);
+
+  const retryButton = document.createElement('button');
+  retryButton.type = 'button';
+  retryButton.className = 'btn btn--secondary';
+  retryButton.textContent = 'Try Again';
+  retryButton.addEventListener('click', onRetry);
+  wrapper.appendChild(retryButton);
+
+  container.appendChild(wrapper);
+}
 
 /**
  * The fresh-device join path — also reused for stale-session recovery,
@@ -131,13 +162,37 @@ export async function renderStudentDeviceFlow(container, { onResolved }) {
     // classroom (see studentDeviceService.js's own structural rule) —
     // checking any single one tells us whether all of them are still
     // valid, without needing to check each individually.
-    const stillValid = await loadCurrentStudentAndClassroom(approved[0]);
-    if (!stillValid) {
+    let validation;
+    try {
+      validation = await validateApprovedProfile(approved[0]);
+    } catch (error) {
+      // Genuinely unexpected (not a rule-rejection, not "not found") —
+      // surfaced distinctly rather than silently producing no response,
+      // and deliberately NOT treated as a stale profile: a transient
+      // failure here says nothing about whether this device's approved
+      // profile is actually still good.
+      console.error('[StudentDeviceFlow] validateApprovedProfile() failed unexpectedly:', error);
+      renderDeviceFlowError(container, {
+        onRetry: () => renderStudentDeviceFlow(container, { onResolved }),
+      });
+      return;
+    }
+
+    if (!validation.valid) {
       studentDeviceService.clearAllApprovedProfiles();
       approved = [];
       renderFreshJoinFlow(container, {
         onResolved,
-        message: 'Your previous classroom is no longer available. Please join a classroom again.',
+        // 'permission-denied' means this device's own approved profile
+        // predates the studentSessionLinks mechanism confirmStudentJoin()
+        // now establishes (see validateApprovedProfile()'s own comment)
+        // — the classroom itself is still there, so "no longer
+        // available" would be actively misleading. Every other reason
+        // ('not-found': classroom deleted, or student removed from the
+        // roster) keeps the original message.
+        message: validation.reason === 'permission-denied'
+          ? 'Your classroom connection needs to be refreshed. Please reconnect using your classroom code.'
+          : 'Your previous classroom is no longer available. Please join a classroom again.',
       });
       return;
     }
