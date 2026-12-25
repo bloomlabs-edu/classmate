@@ -231,10 +231,28 @@ function createInviteStudentsTile(classroom, rerender) {
   const code = classroom.classroomStudentJoinCode;
   const link = `${APP_BASE_URL}#/student`;
 
+  // SELF-HEALING, triggered only on the actual share/copy actions below
+  // — NEVER here, unconditionally, as a side effect of rendering (see
+  // this file's own createInviteStudentsTile()-adjacent precedent and
+  // the CHANGELOG entry workspaceService.js's createClassroom() cites:
+  // a render function performing a write was the real root cause of a
+  // past re-entrancy bug). See ensureStudentJoinCodeMapping() below for
+  // the real reasoning on WHY this is needed at all.
   const codeLabel = document.createElement('p');
   codeLabel.className = 'invite-students-card__code-label';
   codeLabel.textContent = 'Classroom code — works for ClassMate and Learning Hub';
   card.appendChild(codeLabel);
+
+  // Cross-reference, not a duplicate display to maintain separately —
+  // the sidebar's own Classroom Access section (see
+  // ui/components/TeacherPortalSidebar.js) shows this exact same code,
+  // self-healed the same way. This page remains the place to actually
+  // share it (Copy/Share actions below); the sidebar is where a teacher
+  // can glance at every classroom code at once without hunting for it.
+  const sidebarNote = document.createElement('p');
+  sidebarNote.className = 'invite-students-card__sidebar-note';
+  sidebarNote.textContent = 'This same code is always available in your sidebar under Classroom Access.';
+  card.appendChild(sidebarNote);
 
   const codeDisplay = document.createElement('div');
   codeDisplay.className = 'invite-students-card__code';
@@ -249,6 +267,13 @@ function createInviteStudentsTile(classroom, rerender) {
   shareButton.className = 'btn btn--primary btn--large';
   shareButton.textContent = 'Share with Students';
   shareButton.addEventListener('click', async () => {
+    // Self-heal before handing this code out — see
+    // ensureStudentJoinCodeMapping()'s own header comment for why this
+    // is necessary at all. Fire-and-forget, same as the "Generate Code"
+    // button's own call to the identical repository method above — a
+    // safe, idempotent re-write of a mapping that's either already
+    // correct or was silently missing.
+    ensureStudentJoinCodeMapping(classroom);
     const shareText = `🎉 You've been invited to join our classroom!\n\nClassroom Code:\n${code}\n\nEnter this code in ClassMate's Student Portal or in Learning Hub's "Join a Classroom" screen — either works.\n\nClassMate Student Portal:\n${link}`;
     if (navigator.share) {
       try {
@@ -273,6 +298,7 @@ function createInviteStudentsTile(classroom, rerender) {
   copyCodeButton.className = 'btn btn--ghost';
   copyCodeButton.textContent = 'Copy Code';
   copyCodeButton.addEventListener('click', async () => {
+    ensureStudentJoinCodeMapping(classroom);
     try {
       await navigator.clipboard.writeText(code);
       copyCodeButton.textContent = 'Copied!';
@@ -286,6 +312,39 @@ function createInviteStudentsTile(classroom, rerender) {
 
   card.appendChild(actions);
   return card;
+}
+
+/**
+ * SELF-HEALING fix for a real production incident: a classroom can
+ * have classroomStudentJoinCode SET on the document without its
+ * separate, public studentJoinCodes/{code} lookup mapping ever having
+ * been created (see services/workspaceService.js's own createClassroom()
+ * header comment — the identical gap, already fixed for new classrooms
+ * at creation time; this covers classrooms whose code predates that
+ * fix, or reached this state by any other path). joinWithStudentCode
+ * (ClassMate) and Learning Hub's own resolveInvitationClassroomId()
+ * BOTH read ONLY this mapping document, never the classroom field
+ * itself — so a missing mapping means a code that displays as valid
+ * here can never actually resolve for a student, in either app, with
+ * no error visible anywhere except the student's own rejected attempt.
+ *
+ * Deliberately called only from an explicit user action (Share/Copy
+ * Code above), never unconditionally during render — see this file's
+ * own established convention (a render function must only ever read).
+ * Never changes, rotates, or regenerates the code itself.
+ *
+ * Uses workspaceService's repairStudentJoinCodeMapping() (not plain
+ * createStudentJoinCodeMapping(), which the "Generate Classroom Code"
+ * button above still uses for an actually-new code) — see that
+ * function's own header comment: for the common case where this
+ * mapping already exists and is already correct, firestore.rules'
+ * create-only model means this write always fails with
+ * permission-denied, which is the expected, intentional outcome here,
+ * not a real error, and must not be logged as one.
+ */
+function ensureStudentJoinCodeMapping(classroom) {
+  if (!classroom.classroomStudentJoinCode) return;
+  workspaceService.repairStudentJoinCodeMapping(classroom.classroomStudentJoinCode, classroom.id);
 }
 
 /**
@@ -347,6 +406,25 @@ function createInviteCoTeacherTile(classroom, currentUser, rerender) {
   copyButton.className = 'btn btn--ghost';
   copyButton.textContent = 'Copy Code';
   copyButton.addEventListener('click', async () => {
+    // Same self-healing precaution as ensureStudentJoinCodeMapping()
+    // above, for the co-teacher code's own identical (not yet reported,
+    // but structurally identical) risk — see that function's own
+    // header comment. Not threaded through createInvitationActions()'s
+    // shared Share button here, deliberately: that helper is also used
+    // by the Program Manager tile below, and this fix is scoped to the
+    // two surfaces with a confirmed or directly-analogous gap, not a
+    // broader change to shared invitation UI.
+    //
+    // repairJoinCodeMapping(), not createJoinCodeMapping() (which the
+    // "Generate Classroom ID" button above still uses for an
+    // actually-new code) — see workspaceService.js's own header comment
+    // on that function for why: this mapping already existing and
+    // already being correct is the common case here, and create-only
+    // rules make that an expected, silent permission-denied no-op, not
+    // a real error.
+    if (classroom.classroomJoinCode) {
+      workspaceService.repairJoinCodeMapping(classroom.classroomJoinCode, classroom.id, MEMBER_ROLES.TEACHER);
+    }
     try {
       await navigator.clipboard.writeText(classroom.classroomJoinCode);
       copyButton.textContent = 'Copied!';

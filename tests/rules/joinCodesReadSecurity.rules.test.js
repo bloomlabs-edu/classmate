@@ -179,3 +179,87 @@ describe('studentJoinCodes/{code} — tightened read rule, proven inert for ever
     await assertFails(setDoc(doc(asSignedIn(TEACHER_A), 'studentJoinCodes', 'STU123'), { classroomId: 'hacked' }, { merge: true }));
   });
 });
+
+// --------------------------------------------------------------------
+// PR #35 Medium finding: the Copy/Share self-heal writes
+// (workspaceService.js's repairJoinCodeMapping()/
+// repairStudentJoinCodeMapping()) are a plain setDoc() against these
+// same create-only collections — these tests prove, against the real
+// rules (not merely asserted), the two properties that fix's design
+// depends on: a genuinely missing mapping can still be created fresh
+// (self-heal works), and an already-existing mapping can never be
+// redirected to a different classroom by anyone, including by another
+// classroom's own teacher — Firestore classifies a setDoc() against an
+// existing document as an update, and `allow update, delete: if false`
+// denies it unconditionally regardless of who the caller is.
+// --------------------------------------------------------------------
+
+describe('mapping repair self-heal (PR #35) — create-only semantics proven for both collections', () => {
+  const CLASSROOM_B = 'classroom-b';
+  const TEACHER_B = 'teacher-b-uid';
+
+  test('joinCodes: a genuinely missing mapping can still be created fresh (the real self-heal case)', async () => {
+    await assertSucceeds(setDoc(doc(asSignedIn(TEACHER_A), 'joinCodes', 'FRESH1'), { classroomId: CLASSROOM_A, role: 'teacher' }));
+  });
+
+  test('studentJoinCodes: a genuinely missing mapping can still be created fresh (the real self-heal case)', async () => {
+    await assertSucceeds(setDoc(doc(asSignedIn(TEACHER_A), 'studentJoinCodes', 'FRESH2'), { classroomId: CLASSROOM_A }));
+  });
+
+  test('joinCodes: an existing mapping owned by classroom A cannot be redirected to classroom B by classroom B\'s own teacher', async () => {
+    await assertFails(
+      setDoc(doc(asSignedIn(TEACHER_B), 'joinCodes', 'JOINCO'), { classroomId: CLASSROOM_B, role: 'teacher' })
+    );
+    const snap = await withAdminSdk((db) => getDoc(doc(db, 'joinCodes', 'JOINCO')));
+    assert.equal(snap.data().classroomId, CLASSROOM_A, 'the mapping must still point at its original, legitimate classroom');
+  });
+
+  test('studentJoinCodes: an existing mapping owned by classroom A cannot be redirected to classroom B by classroom B\'s own teacher', async () => {
+    await assertFails(
+      setDoc(doc(asSignedIn(TEACHER_B), 'studentJoinCodes', 'STU123'), { classroomId: CLASSROOM_B })
+    );
+    const snap = await withAdminSdk((db) => getDoc(doc(db, 'studentJoinCodes', 'STU123')));
+    assert.equal(snap.data().classroomId, CLASSROOM_A, 'the mapping must still point at its original, legitimate classroom');
+  });
+
+  test('joinCodes: re-issuing the SAME, already-correct mapping (the common repair call on an already-working classroom) also fails — proving the repair function must treat this denial as an expected no-op, not log it as an error', async () => {
+    await assertFails(
+      setDoc(doc(asSignedIn(TEACHER_A), 'joinCodes', 'JOINCO'), { classroomId: CLASSROOM_A, role: 'teacher' })
+    );
+  });
+
+  test('studentJoinCodes: re-issuing the SAME, already-correct mapping also fails, for the identical reason', async () => {
+    await assertFails(
+      setDoc(doc(asSignedIn(TEACHER_A), 'studentJoinCodes', 'STU123'), { classroomId: CLASSROOM_A })
+    );
+  });
+
+  // Overnight release review follow-up: workspaceService.js's repair
+  // functions classify ANY permission-denied on these collections as
+  // "mapping already exists, expected no-op" and swallow it silently.
+  // That classification is only safe if permission-denied can NEVER
+  // also mean "mapping is genuinely missing, but creating it failed
+  // because this caller lacked authorization" — if it could, a real
+  // failure to repair would be silently swallowed right alongside the
+  // harmless case. Proven here, not assumed: `allow create: if
+  // request.auth != null` is this collection's ENTIRE create
+  // condition — no classroom-membership or ownership check of any
+  // kind — so for any genuinely missing document, create succeeds for
+  // ANY authenticated caller, including one with no relationship to
+  // the classroom at all. There is therefore no code path under the
+  // CURRENT rules where an authenticated caller's create attempt on a
+  // missing mapping fails with permission-denied — the denial this
+  // repair logic swallows can only ever be the already-exists/update
+  // case tested above.
+  test('joinCodes: create succeeds for ANY authenticated caller on a missing mapping, even one with no relationship to the classroom at all — proving permission-denied can never mean "missing but unauthorized" under the current create-only rule', async () => {
+    await assertSucceeds(
+      setDoc(doc(asSignedIn(RANDOM_SIGNED_IN_STRANGER), 'joinCodes', 'FRESH3'), { classroomId: CLASSROOM_A, role: 'teacher' })
+    );
+  });
+
+  test('studentJoinCodes: create succeeds for ANY authenticated caller on a missing mapping, even one with no relationship to the classroom at all — identical reasoning', async () => {
+    await assertSucceeds(
+      setDoc(doc(asSignedIn(RANDOM_SIGNED_IN_STRANGER), 'studentJoinCodes', 'FRESH4'), { classroomId: CLASSROOM_A })
+    );
+  });
+});
