@@ -19,6 +19,8 @@
 
 import * as studentDeviceService from '../../../services/studentDeviceService.js';
 import * as workspaceService from '../../../services/workspaceService.js';
+import * as studentAuthService from '../../../services/studentAuthService.js';
+import * as studentJoinService from '../../../services/studentJoinService.js';
 import { renderStudentDevicePinPromptView } from '../onboarding/StudentDevicePinPromptView.js';
 import { renderStudentRosterPickerView } from '../onboarding/StudentRosterPickerView.js';
 import { createAvatarElement } from '../../components/AvatarDisplay.js';
@@ -110,7 +112,14 @@ export function renderStudentManageProfilesView(container, { onBack, onProfilesC
         classroomId,
         message: 'Ask your teacher for the Device Reset PIN to add another student to this device.',
         onVerified: async () => {
-          const classroom = await workspaceService.getClassroomOnce(classroomId);
+          // Reads through this device's already-approved, already
+          // session-linked first profile's own per-slot Firestore
+          // instance (see workspaceService.getClassroomOnceAsStudent()'s
+          // own comment) — any existing approved profile's identity
+          // works equally well here, since the new rule's session-link
+          // check is classroom-scoped, not student-scoped.
+          const existingSlot = studentDeviceService.getSlotForStudent(approved[0].studentId);
+          const classroom = existingSlot === null ? null : await workspaceService.getClassroomOnceAsStudent(classroomId, existingSlot);
           if (!classroom) return;
           const alreadyApprovedIds = new Set(approved.map((p) => p.studentId));
           const availableStudents = classroom.teams
@@ -141,7 +150,34 @@ export function renderStudentManageProfilesView(container, { onBack, onProfilesC
     renderStudentRosterPickerView(container, {
       title: 'Add which student?',
       students: availableStudents,
-      onSelect: (studentRef) => {
+      onSelect: async (studentRef) => {
+        // REMEDIATED (see docs/architecture/CLASSROOM_READ_SECURITY_REMEDIATION.md):
+        // a real, server-verified studentSessionLinks entry must exist
+        // for this NEW slot's own anonymous uid before
+        // addApprovedProfile() commits it locally — otherwise every
+        // subsequent read for this profile (Recognition, Goals,
+        // Notebooks, ...) would fail under the new rule. Mirrors
+        // ui/student-portal/onboarding/StudentDeviceFlow.js's own
+        // fresh-join sequencing exactly, just for this device's 2nd/3rd
+        // slot instead of its 1st.
+        const newSlot = studentDeviceService.getNextAvailableSlot();
+        if (newSlot === null) {
+          window.alert('This device already has the maximum of 3 students.');
+          return;
+        }
+
+        const idToken = await studentAuthService.getIdTokenForSlot(newSlot);
+        const confirmResult = await studentJoinService.confirmStudentJoin({
+          classroomId: studentRef.classroomId,
+          studentId: studentRef.studentId,
+          idToken,
+        });
+        if (!confirmResult.ok) {
+          window.alert("Couldn't add this student right now. Please try again.");
+          renderStudentManageProfilesView(container, { onBack, onProfilesChanged });
+          return;
+        }
+
         const result = studentDeviceService.addApprovedProfile(studentRef);
         if (!result.success) {
           window.alert(

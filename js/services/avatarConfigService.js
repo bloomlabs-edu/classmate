@@ -5,23 +5,27 @@
  * two-phase decision): avatar configuration lives in this device's
  * localStorage only, keyed per student — never written to Firestore.
  *
- * This is a deliberate, temporary scope limit, not an oversight: a
- * student device has no Firebase Auth, and the one write path that
- * does exist for an unauthenticated device today
- * (workspaceService.markStudentJoinedPortal()) already fails under
- * real Firestore rules and is caught/ignored (see that function's own
- * doc comment). Building the avatar *picker* on top of that same
- * silently-failing write path would be worse than not having
- * customization at all — a student could pick a look, see it work,
- * and lose it with no visible error the next time they open the app
- * on a different device.
+ * This is a deliberate, temporary scope limit, not an oversight. A
+ * student device DOES now have a real, verified Firebase Anonymous
+ * Auth identity and a real studentSessionLinks entry (see
+ * docs/architecture/CLASSROOM_READ_SECURITY_REMEDIATION.md and
+ * services/studentJoinService.js) — but no general-purpose "a student
+ * may write arbitrary fields on their own roster entry" write path
+ * exists from that identity today; the only server-verified student
+ * write that exists (confirmStudentJoin, bundled with join
+ * confirmation) is narrowly scoped to hasJoinedPortal, not avatar
+ * configuration. Building the avatar *picker* on top of a write path
+ * that doesn't exist yet would be worse than not having customization
+ * at all — a student could pick a look, see it work, and lose it with
+ * no visible error the next time they open the app on a different
+ * device.
  *
- * Phase 2 (once student write permissions are implemented — see the
- * open `hasJoinedPortal` TODO) will add a sync step that pushes
- * whatever's in localStorage up to the student's Firestore record,
- * and this file is the one place that change will happen — every
- * caller here (the avatar builder, Profile, Team) already goes
- * through getAvatarConfig()/saveAvatarConfig() rather than touching
+ * Phase 2 (once a real student write path for arbitrary roster fields
+ * is designed) will add a sync step that pushes whatever's in
+ * localStorage up to the student's Firestore record, and this file is
+ * the one place that change will happen — every caller here (the
+ * avatar builder, Profile, Team) already goes through
+ * getAvatarConfig()/saveAvatarConfig() rather than touching
  * localStorage directly, so Phase 2 is additive, not a rewrite.
  *
  * A student's own device is always the source of truth for their own

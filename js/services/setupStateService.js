@@ -40,7 +40,8 @@ function hasNotebookConfigured(classroom) {
 
 /**
  * The new join-code flow's own signal — has any student actually
- * opened the Portal yet (see workspaceService.markStudentJoinedPortal()),
+ * opened the Portal yet (set server-side by confirmStudentJoin, see
+ * functions/src/studentJoin/studentJoinRepository.js),
  * independent of the older hasSentInvitation/hasLinkedStudent below,
  * which still describe the separate, un-removed parent-connection
  * path. There's no per-student "invitation" to send anymore under the

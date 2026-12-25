@@ -99,23 +99,37 @@
 //      not.
 
 // ---------------------------------------------------------------------
-// Student join codes (no student authentication, by design)
+// Student join codes (no student PASSWORD, by design — but no longer
+// no AUTHENTICATION at all; see REMEDIATED comment on the classrooms
+// `get` rule above for the full before/after)
 // ---------------------------------------------------------------------
 //
-// Students join with no sign-in, no PIN, no password (see this
-// project's CHANGELOG for the architecture discussion) — the
-// classroom's student-facing code is the only thing standing between
-// "anyone" and the roster. That means, unlike joinCodes above:
-//   - studentJoinCodes/{code} must be readable with NO auth at all
-//     (request.auth is null for every student device).
-//   - Once resolved, the classroom document itself must also be
-//     readable with no auth — Firestore has no way to say "readable
-//     only if you arrived via a valid code," so the code itself (an
-//     unguessable 6-character string) is the actual gate, the same way
-//     a classroom's own Firestore document ID being unguessable is
-//     what makes this safe at all, not authentication.
-//   - WRITES stay restricted to authenticated members/owner, with one
-//     narrow exception below for marking a student as joined.
+// Students still join with no sign-in prompt, no PIN, no password (see
+// this project's CHANGELOG for the architecture discussion) — the
+// classroom's student-facing code is still the only thing standing
+// between "anyone" and the roster, at the one moment that's
+// unavoidable:
+//   - studentJoinCodes/{code} is still readable with NO auth at all
+//     (request.auth is null for every brand-new student device) — but
+//     resolving one no longer hands back the classroom document
+//     itself. It now only reaches as far as the `joinWithStudentCode`
+//     Cloud Function (Admin SDK, bypasses these rules, rate-limited —
+//     see functions/src/studentJoin/ — the join code's own ~30 bits of
+//     entropy is NOT high enough on its own to safely gate an
+//     unauthenticated, unlimited-attempt read, matching this project's
+//     own established TV/phone pairing precedent), which establishes a
+//     real Firebase Anonymous Auth identity for the device and returns
+//     only `{ classroomId, rosterNames }` — never the full document,
+//     never any secret.
+//   - Once a roster name is picked, `confirmStudentJoin` (same Cloud
+//     Function module, also Admin SDK) verifies it against the live
+//     roster and creates this device's own `studentSessionLinks/{uid}`
+//     entry (see that subcollection's own comment) — ONLY from that
+//     point on can this device's own anonymous uid satisfy the
+//     classroom document's `get` rule above, and only for this exact
+//     classroom.
+//   - WRITES stay restricted to authenticated members/owner, same as
+//     always.
 
 rules_version = '2';
 
@@ -133,14 +147,40 @@ service cloud.firestore {
       // unauthenticated client enumerate/scan classroom documents
       // instead of only fetching one they already have the ID or
       // student code for.
+      // REMEDIATED (see docs/architecture/CLASSROOM_READ_SECURITY_REMEDIATION.md
+      // for the full investigation and worktree
+      // classmate-classroom-read-security-remediation /
+      // firestore.rules.proposed for the originally-validated design this
+      // implements verbatim): the former `|| true` let ANY caller —
+      // including a fully unauthenticated one who merely knew/guessed a
+      // classroom's Firestore document id — read the entire document,
+      // including the plaintext classroomJoinCode/classroomStudentJoinCode/
+      // deviceResetPin/visitorAccessCode fields (now additionally migrated
+      // to the Admin-SDK-only `secrets` subcollection below — this rule
+      // change alone does not make those four fields safe by itself, see
+      // that subcollection's own comment). A teacher/co-teacher member
+      // still reads via `memberUids`, unchanged. A student device no
+      // longer reads via an unconditional `true` — instead, via a real,
+      // server-verified, per-uid session link
+      // (studentSessionLinks/{uid}, below), created only by the
+      // `confirmStudentJoin` Cloud Function (functions/src/studentJoin/)
+      // after it verifies the caller's claimed studentId against the
+      // classroom's own live roster. Matches the same "document ID IS the
+      // identity being checked, created once by a trusted server process,
+      // checked via a single exists() rather than a list query" shape
+      // already proven safe by learningProgrammes/{id}/membershipLinks/{uid}.
+      //
+      // This does NOT by itself cover the fresh-join roster-picker read —
+      // before any session link can exist, a brand new device has no way
+      // to pass this check, by design (Firestore cannot express
+      // "unauthenticated, but only before verification"). That read now
+      // goes through the new `joinWithStudentCode` Cloud Function instead
+      // (Admin SDK, bypasses these rules, returns only a classroomId +
+      // roster names — never the full document, never any secret).
       allow get: if (request.auth != null &&
-        request.auth.uid in resource.data.memberUids) || true;
-      // The `|| true` above is deliberate, not a mistake — see the
-      // "Student join codes" comment block below: gets must be open to
-      // unauthenticated students once they have a classroomId, which
-      // in practice only ever happens via an unguessable code. Left
-      // as two conditions rather than a bare `allow get: if true` so
-      // the intent (member OR anyone-with-the-id) stays legible.
+          request.auth.uid in resource.data.memberUids) ||
+        (request.auth != null && exists(
+          /databases/$(database)/documents/classrooms/$(classroomId)/studentSessionLinks/$(request.auth.uid)));
       allow list: if false;
 
       allow create: if request.auth != null &&
@@ -154,16 +194,139 @@ service cloud.firestore {
 
       allow delete: if request.auth != null &&
         request.auth.uid == resource.data.ownerUid;
+
+      // See the `get` rule's own comment above — a verified fact "this
+      // anonymous uid is a real, currently-active student session on this
+      // classroom," created ONLY by confirmStudentJoin (a Cloud Function
+      // using the Admin SDK, which is not subject to these rules at all)
+      // at the moment a student's roster-name pick is verified against the
+      // real, live roster — never by any client write, ever, at any
+      // field. Doc ID is the student's own per-slot anonymous auth uid
+      // (never a field), matching membershipLinks/{uid}'s already-proven
+      // shape. No read rule is needed for the `exists()` check above to
+      // work — Firestore rule `exists()` does not require the caller to
+      // otherwise have read access to the target document — so this is
+      // fully server-managed and client-opaque by design.
+      match /studentSessionLinks/{uid} {
+        allow read, write: if false;
+      }
+
+      // Secrets relocation (see docs/architecture/CLASSROOM_READ_SECURITY_REMEDIATION.md
+      // §3/§6 and this release's own migration notes): classroomJoinCode,
+      // classroomStudentJoinCode, deviceResetPin, and visitorAccessCode are
+      // being moved out of the parent classroom document (where every
+      // classroom member's — and, before this release, every `|| true`
+      // caller's — whole-document read also handed back these four
+      // plaintext secrets) into this dedicated, Admin-SDK-only
+      // subcollection. `allow read, write: if false` unconditionally — no
+      // client, not even an authenticated teacher member, ever reads or
+      // writes this subcollection directly; every legitimate access goes
+      // through a Cloud Function (see functions/src/migrations/
+      // backfillClassroomSecrets.js for the one-time copy of pre-existing
+      // classrooms' embedded fields into here, and functions/src/studentJoin/
+      // for the new join functions that read `classroomJoinCode`-equivalent
+      // secrets server-side instead of shipping them to a client at all).
+      //
+      // DELIBERATELY ADDITIVE for this release: the legacy embedded
+      // fields are NOT removed from the parent classroom document by this
+      // change, and every server-side reader of these four fields falls
+      // back to the legacy embedded field if its own subcollection
+      // document doesn't exist yet (pre-backfill) — see each reader's own
+      // comment. Full removal of the legacy fields is an explicit,
+      // separate follow-up once the new path is verified live, not part
+      // of this release.
+      match /secrets/{secretDoc} {
+        allow read, write: if false;
+      }
     }
 
     match /joinCodes/{code} {
+      // AUDITED, NOT CHANGED (joinCodes/studentJoinCodes security
+      // audit) — findings, with evidence, so this isn't re-litigated
+      // speculatively later:
+      //
+      //   1. Reading this document only ever reveals `{classroomId,
+      //      role}` — never classroom content (verified: every writer
+      //      is repositories/firestoreClassroomRepository.js's own
+      //      createJoinCodeMapping(), which stores exactly those two
+      //      fields, nothing else). The only thing a reader gains is
+      //      "I now know this classroomId."
+      //   2. isSelfOnlyJoin() (this file's own function, used by
+      //      classrooms/{classroomId}'s `update` rule below) does NOT
+      //      independently re-verify that the caller ever possessed a
+      //      valid code at all — it only checks the SHAPE of the write
+      //      itself (additive, self-uid-only, role in an allowlist).
+      //      So knowing a classroomId is already sufficient to pass
+      //      isSelfOnlyJoin(), with or without ever reading this
+      //      collection — proven directly in
+      //      tests/rules/joinCodesReadSecurity.rules.test.js by
+      //      calling addSelfAsMember()'s own update shape with NO
+      //      joinCodes read at all in that test's own history, and it
+      //      still succeeds.
+      //   3. This is this feature's own ORIGINAL, documented design
+      //      (see this file's "Join a Classroom" header comment
+      //      above), not a gap newly discovered here: classroomId
+      //      itself (a crypto.randomUUID(), ~122 bits of entropy —
+      //      utils/idGenerator.js's own generateId()) is the real
+      //      capability token; the 6-character join code
+      //      (~30 bits — utils/idGenerator.js's own generateJoinCode())
+      //      is only a human-shareable ALIAS for it, deliberately, so
+      //      a co-teacher can type/read it aloud. `request.auth !=
+      //      null` (never unauthenticated, unlike studentJoinCodes
+      //      below) is the one defense this collection's read rule
+      //      adds against anonymous enumeration.
+      //
+      // REMAINING RISK, FLAGGED FOR HUMAN REVIEW, NOT FIXED HERE: a
+      // signed-in attacker (trivial to become — this app has no
+      // sign-up gate of its own) could enumerate this collection's own
+      // ~30-bit code space directly (no per-caller rate limit exists
+      // at the Firestore rules layer, and none is enforced server-side
+      // for this collection today), eventually discovering a real
+      // classroomId and self-joining as a co-teacher. This file's own
+      // studentJoinCodes block below already identifies this EXACT
+      // entropy-insufficiency problem for the student-facing code and
+      // solves it by moving resolution behind a rate-limited Cloud
+      // Function (functions/src/studentJoin/) — the same fix was never
+      // applied here. Not implemented in this pass (a co-teacher join
+      // still legitimately depends on a direct client read today,
+      // unlike the already-superseded studentJoinCodes case below) —
+      // this needs an explicit product/architecture decision (e.g. a
+      // rate-limited resolution endpoint mirroring studentJoinCodes',
+      // or a longer code, or short code expiry) before being changed,
+      // not a speculative rule edit.
       allow read: if request.auth != null;
       allow create: if request.auth != null;
       allow update, delete: if false;
     }
 
     match /studentJoinCodes/{code} {
-      allow read: if true;
+      // TIGHTENED (joinCodes/studentJoinCodes security audit — see
+      // docs/architecture/CLASSROOM_READ_SECURITY_REMEDIATION.md's own
+      // sibling finding): this collection's public, no-auth client read
+      // is now fully superseded by the `joinWithStudentCode` Cloud
+      // Function (Admin SDK, bypasses these rules entirely — see this
+      // file's own header comment above) and by
+      // functions/src/learnerVerification/verifyLearnerConnection.js's
+      // own Admin SDK read of this same collection. Verified directly,
+      // not assumed: grepping js/ for every reference to this
+      // collection turns up exactly one client-side reader,
+      // repositories/firestoreClassroomRepository.js's own
+      // getClassroomIdByStudentJoinCode(), which itself has ZERO
+      // callers anywhere in js/ (services, views, or otherwise) — dead
+      // code, confirmed, not merely unused-by-convention. Tightening
+      // `allow read: if true` to `if false` is therefore a
+      // zero-behavior-change hardening: no live client path exercises
+      // this read today, and the two legitimate consumers (the Cloud
+      // Function above, and this classroom's own teacher regenerating
+      // the code) both already go through the Admin SDK or a different
+      // collection entirely. See tests/rules/joinCodesReadSecurity.rules.test.js
+      // for the emulator proof that this change is genuinely inert for
+      // every real flow (co-teacher join via joinCodes/{code},
+      // unaffected; student join via the Cloud Function, unaffected —
+      // simulated here via withSecurityRulesDisabled(), the same
+      // Admin-SDK-bypasses-rules fact this rule's own read restriction
+      // can never apply to in the first place).
+      allow read: if false;
       allow create: if request.auth != null;
       allow update, delete: if false;
     }
@@ -208,19 +371,19 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // NOT YET SUPPORTED: markStudentJoinedPortal() in workspaceService.js
-    // needs an unauthenticated student device to flip one nested flag
-    // (a student's hasJoinedPortal, buried inside teams[].students[])
-    // — and there's no safe way to write a rule permitting "change
-    // exactly this one deeply-nested field, nothing else" the way
-    // isSelfOnlyJoin() does for the simpler top-level members/
-    // memberUids case below. Writing a rule permissive enough to allow
-    // this would also allow an unauthenticated visitor to rewrite
-    // scores, students, or anything else in the document — not an
-    // acceptable trade. Left deliberately unaddressed here rather than
-    // either silently broken or unsafely open — see this file's
-    // accompanying explanation for the recommended fix (restructuring
-    // this flag to a top-level field, which a rule CAN safely permit).
+    // RESOLVED (previously "NOT YET SUPPORTED"): a student's own
+    // hasJoinedPortal flag (buried inside teams[].students[]) used to
+    // need an unauthenticated student device to flip one deeply-nested
+    // field directly — and there was no safe way to write a rule
+    // permitting that without also permitting a visitor to rewrite
+    // scores, students, or anything else in the document. Fixed not by
+    // loosening this rule, but by moving the write server-side: the same
+    // confirmStudentJoin Cloud Function that creates a studentSessionLinks
+    // entry above (Admin SDK, bypasses these rules, already re-verifies
+    // the studentId against the live roster in the same transaction) also
+    // sets hasJoinedPortal := true for that exact student at that same
+    // moment — see functions/src/studentJoin/confirmStudentJoin.js. No
+    // client write path for this field exists, or is needed, any more.
 
     match /users/{uid} {
       allow read, write: if request.auth != null && request.auth.uid == uid;
@@ -2251,6 +2414,19 @@ service cloud.firestore {
         request.resource.data.sourceCommentId == resource.data.sourceCommentId;
 
       allow delete: if false;
+    }
+
+    // Cross-project Student Handoff (ClassMate Student Mode -> Learning
+    // Hub): opaque, single-use, short-TTL tokens. Admin-SDK only —
+    // minted by mintLearningHubHandoff, burned by
+    // verifyStudentHandoffToken (IAM-private, server-to-server only).
+    // No client, including the device that requested the handoff, ever
+    // reads this collection directly; the catch-all below would already
+    // deny it, but this is made explicit per this file's own stated
+    // convention (see the testimonials/learnerClassroomRelationships
+    // blocks above) rather than relying on the backstop silently.
+    match /classroomHandoffTokens/{tokenId} {
+      allow read, write: if false;
     }
 
     // Everything else is denied by default (Firestore rules are

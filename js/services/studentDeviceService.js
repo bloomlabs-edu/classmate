@@ -106,6 +106,29 @@ export function getSlotForStudent(studentId) {
   return slotIndex;
 }
 
+/**
+ * The slot number `addApprovedProfile()` WOULD assign to the next new
+ * profile, without actually adding one or mutating storage — the
+ * smallest slot not currently occupied, same rule that function itself
+ * uses. Needed so a caller can establish that slot's own Firebase
+ * Anonymous Auth identity (services/studentAuthService.js's
+ * ensureAnonymousSignIn()) and confirm the join server-side (see
+ * services/studentJoinService.js's confirmStudentJoin()) BEFORE
+ * actually calling addApprovedProfile() — the new
+ * studentSessionLinks-based access model requires a real, verified uid
+ * to exist first; this device's own local bookkeeping should only be
+ * updated once that server-side confirmation has actually succeeded,
+ * never optimistically beforehand. Returns null if this device is
+ * already at MAX_APPROVED_PROFILES (addApprovedProfile() would reject
+ * with AT_CAPACITY anyway).
+ */
+export function getNextAvailableSlot() {
+  const approved = readApproved();
+  const usedSlots = new Set(approved.map((p) => p.slotIndex));
+  const slotIndex = [0, 1, 2].find((slot) => !usedSlots.has(slot));
+  return typeof slotIndex === 'number' ? slotIndex : null;
+}
+
 export function addApprovedProfile(studentRef) {
   const approved = readApproved();
 

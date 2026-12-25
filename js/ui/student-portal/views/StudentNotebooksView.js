@@ -12,15 +12,20 @@
  * no new collection, no new Firestore rule. The classroom read here
  * uses the exact same mechanism studentGoalsService.js's own
  * getGoalCycleForCurrentStudent() already does
- * (workspaceService.getClassroomOnce(), covered by the classroom
- * document's own existing "readable by anyone with the id" rule) —
- * this view needs no write access at all, so it needs no per-slot
- * Firestore instance or anonymous sign-in either.
+ * (workspaceService.getClassroomOnceAsStudent(), see that function's
+ * own comment) — this view needs no WRITE access at all, but the READ
+ * itself still needs this profile's own per-slot Firebase Anonymous
+ * Auth identity now (see
+ * docs/architecture/CLASSROOM_READ_SECURITY_REMEDIATION.md): the
+ * classroom document is no longer "readable by anyone with the id" —
+ * only a classroom member or a genuinely session-linked student uid
+ * can read it at all.
  */
 
 import { createBackButton } from '../../components/BackButton.js';
 import { createEmptyStateElement } from '../../components/EmptyState.js';
 import { getActiveProfile } from '../../../services/studentDeviceService.js';
+import * as studentDeviceService from '../../../services/studentDeviceService.js';
 import * as workspaceService from '../../../services/workspaceService.js';
 import * as studentPortalDataService from '../../../services/studentPortalDataService.js';
 import * as workRequestService from '../../../services/workRequestService.js';
@@ -58,9 +63,10 @@ export async function renderStudentNotebooksView(container, { onBack }) {
   // A pure read for rendering — reuses the Student Portal's own
   // single live subscription when one exists for this exact
   // classroom, rather than an independent, redundant fresh read.
+  const slotIndex = studentDeviceService.getSlotForStudent(activeProfile.studentId);
   const classroom =
     studentPortalDataService.getLiveClassroomIfSubscribed(activeProfile.classroomId) ??
-    (await workspaceService.getClassroomOnce(activeProfile.classroomId));
+    (slotIndex === null ? null : await workspaceService.getClassroomOnceAsStudent(activeProfile.classroomId, slotIndex));
   if (!classroom) {
     wrapper.appendChild(createEmptyStateElement({ message: 'Nothing to show right now.' }));
     return;

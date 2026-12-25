@@ -354,6 +354,33 @@ class FirestoreClassroomRepository extends ClassroomRepository {
     return docSnapshot.exists() ? docSnapshot.data() : null;
   }
 
+  /**
+   * Same read as getClassroomOnce() above, but against a CALLER-SUPPLIED
+   * Firestore instance rather than this repository's own default-app
+   * one (`this._getDb()`). Needed for the Student Portal specifically
+   * (see services/workspaceService.js's own getClassroomOnceAsStudent()):
+   * under firestore.rules' studentSessionLinks-based `get` rule, a read
+   * only succeeds for a student device if that device's own per-slot
+   * anonymous Auth uid is genuinely on the wire — which only happens on
+   * a Firestore instance bound to that slot's own named Firebase App
+   * (services/studentAuthService.js's getFirestoreForSlot()), never
+   * this repository's own default-app instance (bound to the teacher's
+   * Google Auth session, or nothing at all on a pure student device).
+   */
+  async getClassroomOnceWithDb(db, classroomId) {
+    const docSnapshot = await getDoc(doc(db, 'classrooms', classroomId));
+    return docSnapshot.exists() ? docSnapshot.data() : null;
+  }
+
+  /** Same relationship to subscribeToClassroom() below as getClassroomOnceWithDb() has to getClassroomOnce() above — see that method's own comment. */
+  subscribeToClassroomWithDb(db, classroomId, onChange, onError) {
+    return onSnapshot(
+      doc(db, 'classrooms', classroomId),
+      (docSnapshot) => onChange(docSnapshot.exists() ? docSnapshot.data() : null),
+      (error) => onError?.(error)
+    );
+  }
+
   async deleteClassroom(classroomId, memberUids = []) {
     const batch = writeBatch(this._getDb());
     batch.delete(this._classroomDoc(classroomId));

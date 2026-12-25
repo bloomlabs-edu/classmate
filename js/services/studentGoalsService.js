@@ -40,22 +40,24 @@ export async function getGoalCycleForCurrentStudent() {
   const activeProfile = studentDeviceService.getActiveProfile();
   if (!activeProfile) return null;
 
+  const slotIndex = studentDeviceService.getSlotForStudent(activeProfile.studentId);
+  if (slotIndex === null) return null;
+
   // A pure read for rendering — reuses the Student Portal's own
   // single live subscription when one exists for this exact
   // classroom, rather than an independent, redundant fresh read.
   // Never applied to submitGoalForCurrentStudent()'s own read below
   // this function, which is a genuine pre-write read and must stay
-  // fresh.
+  // fresh. The fresh-read fallback goes through this student's own
+  // per-slot Firestore instance — see
+  // workspaceService.getClassroomOnceAsStudent()'s own comment.
   const classroom =
     studentPortalDataService.getLiveClassroomIfSubscribed(activeProfile.classroomId) ??
-    (await workspaceService.getClassroomOnce(activeProfile.classroomId));
+    (await workspaceService.getClassroomOnceAsStudent(activeProfile.classroomId, slotIndex));
   if (!classroom) return null;
 
   const cycle = goalService.getActiveCycle(classroom);
   if (!cycle) return null;
-
-  const slotIndex = studentDeviceService.getSlotForStudent(activeProfile.studentId);
-  if (slotIndex === null) return null;
 
   const db = studentAuthService.getFirestoreForSlot(slotIndex);
 
@@ -117,12 +119,17 @@ export async function submitGoalForCurrentStudent(categoryId, text) {
   const activeProfile = studentDeviceService.getActiveProfile();
   if (!activeProfile) return false;
 
-  const classroom = await workspaceService.getClassroomOnce(activeProfile.classroomId);
-  const cycle = classroom && goalService.getActiveCycle(classroom);
-  if (!cycle) return false;
-
   const slotIndex = studentDeviceService.getSlotForStudent(activeProfile.studentId);
   if (slotIndex === null) return false;
+
+  // REMEDIATED (see docs/architecture/CLASSROOM_READ_SECURITY_REMEDIATION.md):
+  // this classroom read must go through this student's own per-slot
+  // Firestore instance — see workspaceService.getClassroomOnceAsStudent()'s
+  // own comment — now that firestore.rules' `get` rule requires a real,
+  // verified student identity on the wire.
+  const classroom = await workspaceService.getClassroomOnceAsStudent(activeProfile.classroomId, slotIndex);
+  const cycle = classroom && goalService.getActiveCycle(classroom);
+  if (!cycle) return false;
 
   const db = studentAuthService.getFirestoreForSlot(slotIndex);
   const uid = await studentAuthService.ensureAnonymousSignIn(slotIndex);
@@ -170,12 +177,12 @@ export async function setCompletionForCurrentStudent(goalId, dateKey, completed)
   const activeProfile = studentDeviceService.getActiveProfile();
   if (!activeProfile) return false;
 
-  const classroom = await workspaceService.getClassroomOnce(activeProfile.classroomId);
-  const cycle = classroom && goalService.getActiveCycle(classroom);
-  if (!cycle) return false;
-
   const slotIndex = studentDeviceService.getSlotForStudent(activeProfile.studentId);
   if (slotIndex === null) return false;
+
+  const classroom = await workspaceService.getClassroomOnceAsStudent(activeProfile.classroomId, slotIndex);
+  const cycle = classroom && goalService.getActiveCycle(classroom);
+  if (!cycle) return false;
 
   const db = studentAuthService.getFirestoreForSlot(slotIndex);
   const uid = await studentAuthService.ensureAnonymousSignIn(slotIndex);

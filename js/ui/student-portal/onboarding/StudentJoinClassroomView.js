@@ -69,18 +69,22 @@ export function renderStudentJoinClassroomView(container, { onClassroomResolved,
     continueButton.disabled = true;
     continueButton.textContent = 'Checking\u2026';
 
-    const classroom = await workspaceService.resolveStudentJoinCode(code);
+    const resolved = await workspaceService.resolveStudentJoinCode(code);
 
     continueButton.disabled = false;
     continueButton.textContent = 'Continue';
 
-    if (!classroom) {
+    if (!resolved) {
       errorMessage.textContent = "That code doesn't match a classroom. Please check with your teacher.";
       errorMessage.hidden = false;
       return;
     }
 
-    onClassroomResolved(classroom);
+    // `resolved` is `{ classroomId, rosterNames }` — see
+    // workspaceService.resolveStudentJoinCode()'s own comment on why
+    // this is no longer the full classroom document (REMEDIATED, see
+    // docs/architecture/CLASSROOM_READ_SECURITY_REMEDIATION.md).
+    onClassroomResolved(resolved);
   });
 
   input.addEventListener('keydown', (event) => {
