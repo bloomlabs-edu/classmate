@@ -111,7 +111,6 @@ export function renderTeacherPortalSidebar(container, { classroom, activeRouteNa
 
   container.appendChild(renderClassroomIdentityCard(classroom));
   container.appendChild(renderNavList(classroom.id, activeNavId));
-  container.appendChild(renderInviteCoTeacherPanel(classroom));
 }
 
 /** Hides the sidebar entirely — for routes outside the Teacher Classroom workspace (landing, teacher home, student portal, standalone Curriculum Management) where it has never applied. */
@@ -141,28 +140,169 @@ function renderClassroomIdentityCard(classroom) {
     card.appendChild(subtitle);
   }
 
-  if (classroom.classroomJoinCode) {
-    card.appendChild(renderJoinCodeRow(classroom.classroomJoinCode));
-  }
+  card.appendChild(renderClassroomAccessSection(classroom));
 
   return card;
 }
 
-function renderJoinCodeRow(code) {
-  const row = document.createElement('div');
-  row.className = 'teacher-sidebar__join-code';
+/**
+ * Classroom Access — the single, permanent place in the teacher
+ * interface to find every code that grants some kind of access to
+ * this classroom, each one clearly labeled with who it's for, where it
+ * works, and what it actually grants. Replaces the previous bare
+ * "Class code: {code}" row (unlabeled — a teacher had no way to tell
+ * from the sidebar alone that it was the CO-TEACHER code, distinct
+ * from the Student code shown elsewhere on Invite Students) and the
+ * separate "Invite Co-Teacher" panel below the nav list — both folded
+ * in here instead of being spread across the sidebar.
+ *
+ * Collapsed by default (per explicit design requirement — this is
+ * reference information, not something that needs to compete for
+ * attention every time the sidebar renders). A real <button> drives
+ * the toggle, so Enter/Space activation and focus are native — no
+ * custom keyboard handling needed.
+ *
+ * Read-only, same invariant as this entire component (see this file's
+ * own header comment): a classroom with no code generated yet for one
+ * of these rows shows a short note pointing at Invite Students, rather
+ * than generating one here — generation is a write, and a write as a
+ * side effect of expanding a sidebar section is exactly the render/
+ * write mixing this project has already hit a real bug from once (see
+ * ui/views/StudentAccessView.js's own createInviteStudentsTile()
+ * comment).
+ *
+ * Deliberately limited to the two codes directly implicated in the
+ * confusion this redesign addresses (co-teacher, student) — Visitor
+ * Access and Program Manager codes remain on Invite Students only, to
+ * keep this change scoped to the reported problem rather than
+ * relocating every access surface at once. Device Reset PIN is never
+ * shown here at all — it is not an invitation code, and surfacing it
+ * in a general "access" list would blur a device-security control
+ * with an access-granting one.
+ */
+function renderClassroomAccessSection(classroom) {
+  const section = document.createElement('div');
+  section.className = 'teacher-sidebar__access-section';
 
-  const label = document.createElement('span');
-  label.textContent = `Class code: ${code}`;
-  row.appendChild(label);
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'teacher-sidebar__access-toggle';
+  toggle.setAttribute('aria-expanded', 'false');
+
+  const toggleLabel = document.createElement('span');
+  toggleLabel.textContent = 'Classroom Access';
+  toggle.appendChild(toggleLabel);
+
+  const chevron = createIcon('chevron-down', { size: 16, className: 'teacher-sidebar__access-chevron' });
+  toggle.appendChild(chevron);
+
+  const panel = document.createElement('div');
+  panel.className = 'teacher-sidebar__access-panel';
+  panel.hidden = true;
+
+  const panelId = `teacher-sidebar-access-panel-${classroom.id}`;
+  panel.id = panelId;
+  toggle.setAttribute('aria-controls', panelId);
+
+  toggle.addEventListener('click', () => {
+    const expanded = toggle.getAttribute('aria-expanded') === 'true';
+    toggle.setAttribute('aria-expanded', String(!expanded));
+    panel.hidden = expanded;
+    section.classList.toggle('teacher-sidebar__access-section--expanded', !expanded);
+  });
+
+  panel.appendChild(
+    renderAccessCodeRow({
+      code: classroom.classroomStudentJoinCode,
+      who: 'Students',
+      where: 'ClassMate Student Portal & Learning Hub',
+      grants: 'View the roster and join as themselves — no sign-in required',
+      missingHint: 'Not generated yet — open Invite Students to create one.',
+    })
+  );
+
+  panel.appendChild(
+    renderAccessCodeRow({
+      code: classroom.classroomJoinCode,
+      who: 'Co-Teachers',
+      where: "ClassMate's Join a Classroom screen",
+      grants: 'Full classroom access — students, scores, and settings',
+      missingHint: 'Not generated yet — open Invite Students to create one.',
+    })
+  );
+
+  section.appendChild(toggle);
+  section.appendChild(panel);
+  return section;
+}
+
+function renderAccessCodeRow({ code, who, where, grants, missingHint }) {
+  const row = document.createElement('div');
+  row.className = 'teacher-sidebar__access-row';
+
+  const who_ = document.createElement('p');
+  who_.className = 'teacher-sidebar__access-who';
+  who_.textContent = who;
+  row.appendChild(who_);
+
+  if (!code) {
+    const missing = document.createElement('p');
+    missing.className = 'teacher-sidebar__access-missing';
+    missing.textContent = missingHint;
+    row.appendChild(missing);
+    return row;
+  }
+
+  const meta = document.createElement('p');
+  meta.className = 'teacher-sidebar__access-meta';
+  meta.textContent = `${where} — ${grants}`;
+  row.appendChild(meta);
+
+  const codeLine = document.createElement('div');
+  codeLine.className = 'teacher-sidebar__access-code-line';
+
+  const codeText = document.createElement('span');
+  codeText.className = 'teacher-sidebar__access-code';
+  codeText.textContent = code;
+  codeLine.appendChild(codeText);
+
+  const actions = document.createElement('div');
+  actions.className = 'teacher-sidebar__access-actions';
 
   const copyButton = document.createElement('button');
   copyButton.type = 'button';
   copyButton.className = 'teacher-sidebar__copy-button';
-  copyButton.setAttribute('aria-label', 'Copy class code');
+  copyButton.setAttribute('aria-label', `Copy ${who} code`);
   copyButton.appendChild(createIcon('clipboard-list', { size: 14 }));
-  copyButton.addEventListener('click', () => navigator.clipboard?.writeText(code));
-  row.appendChild(copyButton);
+  copyButton.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      copyButton.classList.add('teacher-sidebar__copy-button--copied');
+      setTimeout(() => copyButton.classList.remove('teacher-sidebar__copy-button--copied'), 1200);
+    } catch (error) {
+      console.error('[TeacherPortalSidebar] Failed to copy code:', error);
+    }
+  });
+  actions.appendChild(copyButton);
+
+  if (navigator.share) {
+    const shareButton = document.createElement('button');
+    shareButton.type = 'button';
+    shareButton.className = 'teacher-sidebar__copy-button';
+    shareButton.setAttribute('aria-label', `Share ${who} code`);
+    shareButton.appendChild(createIcon('share-2', { size: 14 }));
+    shareButton.addEventListener('click', async () => {
+      try {
+        await navigator.share({ title: 'ClassMate classroom code', text: `${who} code: ${code}` });
+      } catch (error) {
+        // Cancelled the native share sheet, or it's unavailable — no fallback needed here, Copy Code sits right next to it.
+      }
+    });
+    actions.appendChild(shareButton);
+  }
+
+  codeLine.appendChild(actions);
+  row.appendChild(codeLine);
 
   return row;
 }
@@ -199,35 +339,3 @@ function renderNavList(classroomId, activeNavId) {
   return nav;
 }
 
-function renderInviteCoTeacherPanel(classroom) {
-  const panel = document.createElement('div');
-  panel.className = 'teacher-sidebar__invite-panel';
-
-  const title = document.createElement('p');
-  title.className = 'teacher-sidebar__invite-title';
-  title.textContent = 'Invite Co-Teacher';
-  panel.appendChild(title);
-
-  const hint = document.createElement('p');
-  hint.className = 'teacher-sidebar__invite-hint';
-  hint.textContent = 'Share your class code to invite them';
-  panel.appendChild(hint);
-
-  if (classroom.classroomJoinCode) {
-    const codeRow = document.createElement('div');
-    codeRow.className = 'teacher-sidebar__invite-code';
-    codeRow.textContent = classroom.classroomJoinCode;
-
-    const copyButton = document.createElement('button');
-    copyButton.type = 'button';
-    copyButton.className = 'teacher-sidebar__copy-button';
-    copyButton.setAttribute('aria-label', 'Copy class code');
-    copyButton.appendChild(createIcon('clipboard-list', { size: 14 }));
-    copyButton.addEventListener('click', () => navigator.clipboard?.writeText(classroom.classroomJoinCode));
-    codeRow.appendChild(copyButton);
-
-    panel.appendChild(codeRow);
-  }
-
-  return panel;
-}

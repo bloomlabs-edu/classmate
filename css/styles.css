@@ -11401,6 +11401,11 @@ button.recognition-bento__hero-winner-name {
   letter-spacing: 0.04em;
   margin: 1rem 0 -0.5rem;
 }
+.invite-students-card__sidebar-note {
+  font-size: var(--font-size-small, 0.8rem);
+  color: var(--settings-text-secondary, var(--color-muted));
+  margin: 0.25rem 0 0;
+}
 .invite-students-card__code {
   font-family: monospace;
   font-size: 2rem;
@@ -20008,21 +20013,6 @@ button.recognition-bento__hero-winner-name {
   color: var(--color-muted);
 }
 
-.teacher-sidebar__join-code,
-.teacher-sidebar__invite-code {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  font-size: 0.8rem;
-  font-weight: 600;
-  color: var(--color-ink);
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-control);
-  padding: var(--space-2) var(--space-3);
-}
-
 .teacher-sidebar__copy-button {
   display: inline-flex;
   align-items: center;
@@ -20033,11 +20023,114 @@ button.recognition-bento__hero-winner-name {
   color: var(--color-muted);
   cursor: pointer;
   border-radius: var(--radius-control);
+  flex-shrink: 0;
 }
 
 .teacher-sidebar__copy-button:hover {
   background: var(--color-bg);
   color: var(--color-ink);
+}
+
+.teacher-sidebar__copy-button--copied {
+  color: var(--color-success, var(--color-primary-deep));
+}
+
+/* Classroom Access — collapsed-by-default expandable section (see
+   ui/components/TeacherPortalSidebar.js's own renderClassroomAccessSection()
+   header comment for the full design reasoning). */
+.teacher-sidebar__access-section {
+  margin-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--space-3);
+}
+
+.teacher-sidebar__access-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  background: none;
+  border: none;
+  padding: var(--space-1) 0;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--color-ink);
+  cursor: pointer;
+}
+
+.teacher-sidebar__access-chevron {
+  flex-shrink: 0;
+  transition: transform 0.15s ease;
+}
+
+.teacher-sidebar__access-section--expanded .teacher-sidebar__access-chevron {
+  transform: rotate(180deg);
+}
+
+.teacher-sidebar__access-toggle:focus-visible {
+  outline: 2px solid var(--color-primary-deep);
+  outline-offset: 2px;
+  border-radius: var(--radius-control);
+}
+
+.teacher-sidebar__access-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+
+.teacher-sidebar__access-row {
+  min-width: 0;
+}
+
+.teacher-sidebar__access-who {
+  margin: 0 0 2px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--color-ink);
+}
+
+.teacher-sidebar__access-meta {
+  margin: 0 0 var(--space-1);
+  font-size: 0.7rem;
+  color: var(--color-muted);
+  overflow-wrap: break-word;
+}
+
+.teacher-sidebar__access-missing {
+  margin: 0;
+  font-size: 0.7rem;
+  color: var(--color-muted);
+  font-style: italic;
+}
+
+.teacher-sidebar__access-code-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--color-ink);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  padding: var(--space-2) var(--space-3);
+}
+
+.teacher-sidebar__access-code {
+  overflow-wrap: break-word;
+  word-break: break-word;
+  min-width: 0;
+}
+
+.teacher-sidebar__access-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
 .teacher-sidebar__nav {
@@ -20088,27 +20181,6 @@ button.recognition-bento__hero-winner-name {
   margin-left: auto;
   color: var(--color-accent);
   font-size: 0.85rem;
-}
-
-.teacher-sidebar__invite-panel {
-  margin-top: auto;
-  background: var(--color-bg);
-  border: 1px dashed var(--color-border);
-  border-radius: var(--radius-card);
-  padding: var(--space-4);
-}
-
-.teacher-sidebar__invite-title {
-  margin: 0 0 var(--space-1);
-  font-size: 0.85rem;
-  font-weight: 700;
-  color: var(--color-ink);
-}
-
-.teacher-sidebar__invite-hint {
-  margin: 0 0 var(--space-3);
-  font-size: 0.75rem;
-  color: var(--color-muted);
 }
 
 /* Below this width, the sidebar gives way to the mobile bottom nav
