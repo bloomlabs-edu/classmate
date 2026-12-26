@@ -3,8 +3,8 @@
  *
  * Shared test-only helper for minting REAL, verifiable Firebase ID
  * tokens against the Auth emulator, for a given (fake) project id and
- * uid — used by both tests/functions/learningHubAuth.test.js and
- * tests/functions/verifyLearnerConnectionEndpoint.test.js so that
+ * uid — used by both tests/functions/learningHubAuth.emulator.test.js and
+ * tests/functions/verifyLearnerConnectionEndpoint.emulator.test.js so that
  * "wrong Firebase project" and "valid Learning Hub token" cases are
  * proven against the real Admin SDK + real Auth emulator wire protocol,
  * not a hand-rolled JWT stand-in.

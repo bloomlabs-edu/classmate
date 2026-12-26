@@ -9,6 +9,8 @@
     "firebase-admin": "^13.10.0"
   },
   "scripts": {
-    "worktree:new": "node scripts/newWorktree.mjs"
+    "worktree:new": "node scripts/newWorktree.mjs",
+    "test:unit": "node scripts/runUnitTests.mjs",
+    "test:emulator:learner-connection": "node scripts/testLearnerConnectionEmulatorSuites.mjs"
   }
 }

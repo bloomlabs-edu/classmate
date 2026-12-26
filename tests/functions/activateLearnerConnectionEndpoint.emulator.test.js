@@ -1,5 +1,5 @@
 /**
- * tests/functions/activateLearnerConnectionEndpoint.test.js
+ * tests/functions/activateLearnerConnectionEndpoint.emulator.test.js
  *
  * Real emulator tests (Firestore + Auth) for
  * functions/src/activateLearnerConnectionEndpoint.js — the single-code
@@ -9,12 +9,12 @@
  * the Auth emulator) since this endpoint is authenticated the same
  * way deviceSignInEndpoints.js's handlers are — a teacher's own
  * same-project identity, not a cross-project Learning Hub identity
- * (contrast tests/functions/verifyLearnerConnectionEndpoint.test.js,
+ * (contrast tests/functions/verifyLearnerConnectionEndpoint.emulator.test.js,
  * which is the cross-project case).
  *
  * This suite deliberately does NOT re-prove every transaction-level
  * property already covered by
- * tests/server/activateLearnerConnection.test.js (concurrency, every
+ * tests/server/activateLearnerConnection.emulator.test.js (concurrency, every
  * isolation combination) — it proves the NEW layer this endpoint adds:
  * that a caller must present a real, verifiable ID token; that the
  * request body is validated against a strict field allowlist; and
@@ -24,7 +24,7 @@
  * Requires the Firestore + Auth emulators running (`firebase
  * emulators:start --only firestore,auth --project
  * demo-classmate-bridge-test-endpoint`) — same project id
- * tests/functions/verifyLearnerConnectionEndpoint.test.js already uses,
+ * tests/functions/verifyLearnerConnectionEndpoint.emulator.test.js already uses,
  * for the same reason (one already-running emulator pair, shared
  * across endpoint suites, isolated via per-suite collection wipes).
  */

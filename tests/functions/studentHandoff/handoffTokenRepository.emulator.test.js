@@ -9,7 +9,7 @@
  * malformed/missing tokenId rejected — plus the happy path and the
  * atomicity (single-winner) guarantee under a concurrent double-redeem,
  * mirroring tests/functions/deviceSignIn/rateLimiter.emulator.test.js's
- * own style and tests/server/activateLearnerConnection.test.js's own
+ * own style and tests/server/activateLearnerConnection.emulator.test.js's own
  * transactional-race convention.
  *
  * Requires the Firestore emulator running (`firebase emulators:start

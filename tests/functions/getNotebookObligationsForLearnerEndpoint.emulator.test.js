@@ -1,5 +1,5 @@
 /**
- * tests/functions/getNotebookObligationsForLearnerEndpoint.test.js
+ * tests/functions/getNotebookObligationsForLearnerEndpoint.emulator.test.js
  *
  * Real emulator tests (Firestore + Auth) for
  * functions/src/getNotebookObligationsForLearnerEndpoint.js — the
@@ -9,7 +9,7 @@
  * already-tested, unmodified
  * functions/src/notebookObligationsProjection.js projection.
  *
- * Mirrors tests/functions/verifyLearnerConnectionEndpoint.test.js's own
+ * Mirrors tests/functions/verifyLearnerConnectionEndpoint.emulator.test.js's own
  * structure and conventions: `verifyLearnerProfileOwnership` is
  * exercised in both the REAL production path (proving the strongest
  * currently-honest guarantee in an environment with no Application
@@ -26,7 +26,7 @@
  * demo-classmate-bridge-test-endpoint` — this specific project id
  * matters: it must match the PROJECT_ID constant below, which is
  * deliberately aligned with the sibling suites
- * (learningHubAuth.test.js, verifyLearnerConnectionEndpoint.test.js)
+ * (learningHubAuth.emulator.test.js, verifyLearnerConnectionEndpoint.emulator.test.js)
  * so all of them can run together against one shared emulator
  * instance — see the inline comment on that constant for why).
  */
@@ -38,8 +38,8 @@ import { mintEmulatorIdToken } from './emulatorAuthHelpers.js';
 import { handleGetNotebookObligationsForLearnerRequest } from '../../functions/src/getNotebookObligationsForLearnerEndpoint.js';
 
 const AUTH_EMULATOR_HOST = '127.0.0.1:9099';
-// Matches the project id the sibling suites (learningHubAuth.test.js,
-// verifyLearnerConnectionEndpoint.test.js) already standardize on, so
+// Matches the project id the sibling suites (learningHubAuth.emulator.test.js,
+// verifyLearnerConnectionEndpoint.emulator.test.js) already standardize on, so
 // this file can run in the same single emulator session as those —
 // the Auth emulator's real token issuance/verification is tied to the
 // project id `emulators:start --project` was given, not fully
@@ -185,7 +185,7 @@ test('a token from the wrong project -> 401', async () => {
     body: { learnerProfileId: LEARNER_1, classroomId: CLASSROOM_A },
     deps: {
       adminDb: db,
-      verifyLearningHubIdToken: async () => null, // simulates learningHubAuth.js rejecting a wrong-project token (proven directly in learningHubAuth.test.js)
+      verifyLearningHubIdToken: async () => null, // simulates learningHubAuth.js rejecting a wrong-project token (proven directly in learningHubAuth.emulator.test.js)
     },
   });
   assert.equal(httpStatus, 401);

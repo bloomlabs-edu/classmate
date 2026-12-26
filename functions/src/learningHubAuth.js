@@ -26,8 +26,8 @@
  * `initializeApp({ projectId }, name)` is called deliberately WITHOUT an
  * explicit `credential` field — proven safe for this exact purpose in
  * this repo's own emulator-backed tests (tests/server/
- * verifyLearnerConnection.test.js already does the same thing for its
- * own project, and passes). In a real Cloud Functions runtime, the SDK
+ * verifyLearnerConnection.emulator.test.js already does the same thing
+ * for its own project, and passes). In a real Cloud Functions runtime, the SDK
  * resolves Application Default Credentials from the function's own
  * ambient service identity automatically; those credentials are never
  * used for `verifyIdToken`'s actual signature check (which is
@@ -76,7 +76,7 @@ function getLearningHubApp() {
   // app silently continuing to verify against whatever project it was
   // FIRST constructed for, even after configuration changes — which
   // matters directly for this module's own test suite (see
-  // tests/functions/learningHubAuth.test.js's "wrong project" cases,
+  // tests/functions/learningHubAuth.emulator.test.js's "wrong project" cases,
   // which deliberately reconfigure this env var within one process).
   const appName = `learning-hub-token-verifier-${projectId}`;
   const existing = getApps().find((app) => app.name === appName);
@@ -96,7 +96,7 @@ function getLearningHubApp() {
  *   EXCEPTION, UNCHANGED FROM BEFORE: a missing
  *   LEARNING_HUB_FIREBASE_PROJECT_ID still REJECTS (throws) rather than
  *   resolving to null — getLearningHubApp()'s own throw is deliberately
- *   not caught here (see tests/functions/learningHubAuth.test.js's own
+ *   not caught here (see tests/functions/learningHubAuth.emulator.test.js's own
  *   "fails closed by throwing" test). Every real caller
  *   (verifyLearnerConnectionEndpoint.js, getClassroomRosterForLearnerEndpoint.js)
  *   already wraps its own call to this function in try/catch and

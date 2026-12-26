@@ -244,7 +244,7 @@ test('a teacher CANNOT create a verification code for a learnerProfileId whose o
 // A code naming a nonexistent or wrong-classroom studentId CAN be
 // created (proven below — this is the honest, verified boundary of
 // what rules can enforce), but can never be successfully redeemed —
-// see tests/server/verifyLearnerConnection.test.js's own "wrong
+// see tests/server/verifyLearnerConnection.emulator.test.js's own "wrong
 // student"/"cross-classroom" cases for where that check actually lives
 // and is actually proven.
 test('a code naming a student not in the roster CAN be created (rules cannot check this — the real enforcement is at redemption, see the server test suite), as long as the learnerProfileId/PENDING-relationship binding is still satisfied', async () => {

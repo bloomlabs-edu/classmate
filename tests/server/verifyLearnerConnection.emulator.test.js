@@ -1,5 +1,5 @@
 /**
- * tests/server/verifyLearnerConnection.test.js
+ * tests/server/verifyLearnerConnection.emulator.test.js
  *
  * Real Firestore emulator + firebase-admin tests for the trusted
  * server module (functions/src/learnerVerification/verifyLearnerConnection.js)

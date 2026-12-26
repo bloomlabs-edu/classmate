@@ -35,7 +35,7 @@
  * endpoint will EVER return, enforced by this file's own allowlist
  * construction below (every object literal here is built field-by-
  * field, never via object spread of anything Firestore-sourced) and
- * proven by tests/functions/getNotebookObligationsForLearnerEndpoint.test.js's
+ * proven by tests/functions/getNotebookObligationsForLearnerEndpoint.emulator.test.js's
  * own "response schema allowlist" test:
  *   - 401 { ok: false, error: 'unauthenticated' }
  *   - 400 { ok: false, error: 'invalid_request' }
