@@ -1,14 +1,14 @@
 /**
- * tests/server/activateLearnerConnection.test.js
+ * tests/server/activateLearnerConnection.emulator.test.js
  *
  * Real Firestore emulator + firebase-admin tests for
  * functions/src/learnerVerification/activateLearnerConnection.js — the
  * single-code Join a Classroom path's own trusted transaction. Mirrors
- * tests/server/verifyLearnerConnection.test.js's own structure and
+ * tests/server/verifyLearnerConnection.emulator.test.js's own structure and
  * emulator-sharing convention (same PROJECT_ID, same beforeEach wipe
  * pattern) since both suites are Admin-SDK-only (no auth token
  * involved at this layer — that is
- * tests/functions/activateLearnerConnectionEndpoint.test.js's job).
+ * tests/functions/activateLearnerConnectionEndpoint.emulator.test.js's job).
  *
  * Covers every check activateRelationshipForStudent() documents in its
  * own header comment: classroom existence, live teacher membership,
@@ -24,7 +24,7 @@ import { RELATIONSHIP_STATUS } from '../../js/models/LearnerConnection.js';
 
 process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8080';
 
-// Same shared emulator project id as tests/server/verifyLearnerConnection.test.js
+// Same shared emulator project id as tests/server/verifyLearnerConnection.emulator.test.js
 // and tests/rules/learnerConnection.rules.test.js — see that file's own
 // header comment for why (only this one project id gets its ruleset
 // dynamically refreshed by the suite that actually targets it via

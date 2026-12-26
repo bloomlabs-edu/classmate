@@ -127,9 +127,9 @@ missing, separate from the also-newly-added `TOKEN VERIFICATION FAILED`
 tag for a merely bad/expired/wrong-audience token — operator-visible
 only, the external response contract for both categories is unchanged
 (still a plain 401 `unauthenticated`, by design). See
-`tests/functions/learningHubAuth.test.js`'s own "DIAGNOSTIC" tests and
-`tests/functions/getClassroomRosterForLearnerEndpoint.test.js`/
-`tests/functions/verifyLearnerConnectionEndpoint.test.js`'s own
+`tests/functions/learningHubAuth.emulator.test.js`'s own "DIAGNOSTIC" tests and
+`tests/functions/getClassroomRosterForLearnerEndpoint.emulator.test.js`/
+`tests/functions/verifyLearnerConnectionEndpoint.emulator.test.js`'s own
 "INCIDENT REGRESSION" tests.
 
 **Operational note for future deploys from a fresh worktree:** copy

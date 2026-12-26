@@ -1,5 +1,5 @@
 /**
- * tests/functions/learningHubAuth.test.js
+ * tests/functions/learningHubAuth.emulator.test.js
  *
  * Real Auth-emulator tests for functions/src/learningHubAuth.js — the
  * one piece of the trusted endpoint responsible for verifying that a

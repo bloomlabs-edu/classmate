@@ -1,5 +1,5 @@
 /**
- * tests/functions/verifyLearnerConnectionEndpoint.test.js
+ * tests/functions/verifyLearnerConnectionEndpoint.emulator.test.js
  *
  * Real emulator tests (Firestore + Auth) for
  * functions/src/verifyLearnerConnectionEndpoint.js — the trusted
@@ -9,7 +9,7 @@
  *
  * This suite deliberately does NOT re-prove every transaction-level
  * property already covered exhaustively by
- * tests/server/verifyLearnerConnection.test.js (concurrent redemption,
+ * tests/server/verifyLearnerConnection.emulator.test.js (concurrent redemption,
  * every isolation combination, etc.) — that would be redundant. It
  * proves the NEW layer this endpoint adds: that a caller must be a
  * real, authenticated Learning Hub identity; that their claimed
@@ -155,7 +155,7 @@ test('a real Learning Hub token from the wrong project -> 401', async () => {
     body: { learnerProfileId: LEARNER_1, classroomId: CLASSROOM_A, credentialType: 'invitation', credential: 'ENDPOINTINV' },
     deps: {
       adminDb: db,
-      verifyLearningHubIdToken: async () => null, // simulates learningHubAuth.js rejecting a wrong-project token (proven directly in learningHubAuth.test.js)
+      verifyLearningHubIdToken: async () => null, // simulates learningHubAuth.js rejecting a wrong-project token (proven directly in learningHubAuth.emulator.test.js)
     },
   });
   assert.equal(httpStatus, 401);
@@ -373,7 +373,7 @@ test('a REVOKED relationship is never resurrected straight to ACTIVE by an invit
 
 test('concurrent redemption of the same code through the endpoint still resolves to exactly one success (the endpoint adds no non-atomic step of its own)', async () => {
   // Same rightful learner racing itself (e.g. a double-submit from two
-  // tabs) — matching tests/server/verifyLearnerConnection.test.js's own
+  // tabs) — matching tests/server/verifyLearnerConnection.emulator.test.js's own
   // concurrency test. A code is bound to exactly one learnerProfileId
   // (see verifyLearnerConnection.js's own mis-binding check), so a
   // second, DIFFERENT learner racing for the same code would fail on

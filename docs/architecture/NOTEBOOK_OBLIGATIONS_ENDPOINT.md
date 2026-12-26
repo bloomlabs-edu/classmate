@@ -75,7 +75,7 @@ Every item inside every bucket is built explicitly, field-by-field, from exactly
 | `functions/index.js` | `getNotebookObligationsForLearner` export — `onRequest` glue only. Existing exports untouched. |
 | `tests/functions/notebookObligationsProjection.test.js` | Pure parity test — no emulator — proves the legacy-half duplicate stays behaviorally identical to the real `workRequestService.js`. Unchanged. |
 | `tests/functions/notebookStatusProjection.test.js` | **New.** Pure parity test — no emulator — proves the checkpoint-aware duplicate stays behaviorally identical to the real `notebookStatusService.js`. |
-| `tests/functions/getNotebookObligationsForLearnerEndpoint.test.js` | Emulator test suite (Firestore + Auth) for the endpoint itself — updated for the new response shape, plus 2 new checkpoint-aware scenarios and a dedicated outer-try/catch exception test. |
+| `tests/functions/getNotebookObligationsForLearnerEndpoint.emulator.test.js` | Emulator test suite (Firestore + Auth) for the endpoint itself — updated for the new response shape, plus 2 new checkpoint-aware scenarios and a dedicated outer-try/catch exception test. |
 
 `functions/src/learningHubAuth.js`, `functions/src/learnerProfileOwnership.js`, `functions/src/verifyLearnerConnectionEndpoint.js`, and `functions/src/learnerVerification/**` are **not modified** — this endpoint only imports from the first two, exactly as `verifyLearnerConnectionEndpoint.js` already does.
 
@@ -115,7 +115,7 @@ Neither client-side original (`workRequestService.js`, `notebookConfigService.js
 **10. Fail-closed on unexpected exceptions — now exercised by a dedicated live-throw test, closing the previously-honest gap.** Three layers:
 - `notebookObligationsProjection.js`'s `getEntryForStudent()` guards the known malformed-`entries` case (see "Why a duplicate" above).
 - `notebookStatusProjection.js`'s `listSubjects()`/`listNotebookTypes()` guard the known missing-`notebookConfig` case (see "Why a duplicate" above).
-- `functions/src/getNotebookObligationsForLearnerEndpoint.js` additionally wraps the entire classroom-data-access-plus-projection step in its own try/catch, returning the same `GENERIC_FAILURE` anti-oracle shape on **any** exception — not just the two known cases above. **This outer catch is now directly exercised by a dedicated test** (`tests/functions/getNotebookObligationsForLearnerEndpoint.test.js`, "a genuinely malformed classroom shape neither inner guard anticipates forces a real exception through the outer try/catch"): a classroom fixture with `notebookConfig.subjects` set to a non-array truthy value (a string) forces a real `TypeError` inside `getCheckpointsForStudentAcrossNotebooks()`'s own `.forEach()` call — past both inner guards, genuinely uncaught until this outer layer — and the test asserts the response is the identical `obligations_unavailable` generic failure, with no exception message, stack trace, or classroom content anywhere in the response body. The caught error itself is never logged (it could contain classroom contents).
+- `functions/src/getNotebookObligationsForLearnerEndpoint.js` additionally wraps the entire classroom-data-access-plus-projection step in its own try/catch, returning the same `GENERIC_FAILURE` anti-oracle shape on **any** exception — not just the two known cases above. **This outer catch is now directly exercised by a dedicated test** (`tests/functions/getNotebookObligationsForLearnerEndpoint.emulator.test.js`, "a genuinely malformed classroom shape neither inner guard anticipates forces a real exception through the outer try/catch"): a classroom fixture with `notebookConfig.subjects` set to a non-array truthy value (a string) forces a real `TypeError` inside `getCheckpointsForStudentAcrossNotebooks()`'s own `.forEach()` call — past both inner guards, genuinely uncaught until this outer layer — and the test asserts the response is the identical `obligations_unavailable` generic failure, with no exception message, stack trace, or classroom content anywhere in the response body. The caught error itself is never logged (it could contain classroom contents).
 
 ## Invoker / Platform Configuration Review
 
@@ -140,10 +140,10 @@ Run against the Firestore + Auth emulators (`firebase emulators:start --only fir
 
 ```
 node --test --test-concurrency=1 \
-  tests/functions/learningHubAuth.test.js \
+  tests/functions/learningHubAuth.emulator.test.js \
   tests/functions/learnerProfileOwnership.test.js \
-  tests/functions/verifyLearnerConnectionEndpoint.test.js \
-  tests/functions/getNotebookObligationsForLearnerEndpoint.test.js \
+  tests/functions/verifyLearnerConnectionEndpoint.emulator.test.js \
+  tests/functions/getNotebookObligationsForLearnerEndpoint.emulator.test.js \
   tests/functions/notebookObligationsProjection.test.js \
   tests/functions/notebookStatusProjection.test.js \
   tests/models/learnerConnection.test.js
@@ -154,16 +154,16 @@ Or, for just this endpoint's own two projection files and its own endpoint suite
 ```
 node --test tests/functions/notebookStatusProjection.test.js tests/functions/notebookObligationsProjection.test.js
 firebase emulators:exec --only firestore,auth --project demo-classmate-bridge-test-endpoint \
-  "node --test tests/functions/getNotebookObligationsForLearnerEndpoint.test.js"
+  "node --test tests/functions/getNotebookObligationsForLearnerEndpoint.emulator.test.js"
 ```
 
 **Current totals** (all re-run fresh immediately before each push to PR #20):
 - `tests/functions/notebookObligationsProjection.test.js` — **11/11** (unchanged from the original implementation)
 - `tests/functions/notebookStatusProjection.test.js` — **11/11** (new)
-- `tests/functions/getNotebookObligationsForLearnerEndpoint.test.js` — **30/30** (29 from the checkpoint-aware round + 1 new dedicated outer-try/catch exception test)
+- `tests/functions/getNotebookObligationsForLearnerEndpoint.emulator.test.js` — **30/30** (29 from the checkpoint-aware round + 1 new dedicated outer-try/catch exception test)
 - Full shared-emulator run, including the pre-existing identity-bridge suites (`learningHubAuth`, `learnerProfileOwnership`, `verifyLearnerConnectionEndpoint`, `learnerConnection` model) — **105/105**
 
-New coverage (`tests/functions/getNotebookObligationsForLearnerEndpoint.test.js`), beyond what's inherited unchanged from the original implementation (auth, request validation, ownership, relationship-state handling, response-schema allowlist, dependency contract):
+New coverage (`tests/functions/getNotebookObligationsForLearnerEndpoint.emulator.test.js`), beyond what's inherited unchanged from the original implementation (auth, request validation, ownership, relationship-state handling, response-schema allowlist, dependency contract):
 - **CHECKPOINT-AWARE: a Bloom-Force-19-shaped classroom (checkpoint-tracked notebook, no WorkRequest at all) returns real checkpoint status**, not an empty result.
 - **CHECKPOINT-AWARE: checkpoint tracking wins over a stale legacy obligation for the SAME notebook identity** — no double-count.
 - **A genuinely malformed classroom shape neither inner guard anticipates forces a real exception through the outer try/catch** — the response is the identical `obligations_unavailable` generic failure, never the exception message, a stack trace, or classroom content.
@@ -186,4 +186,4 @@ This endpoint has no effect on any real learner until all three PRs (this one pl
 - **No new abuse-specific rate limiter.** See "Abuse-Control Posture" above — a deliberate, documented, revisitable decision, not an oversight.
 - **Not deployed.** `firebase deploy --only functions` was never run. `functions/node_modules` and the root-level `firebase-admin` devDependency exist purely to execute these tests locally — not part of what gets deployed.
 - **This branch (`feature/notebook-status-integration`) is based on current `main`, not on the original `feature/notebook-obligations-api` branch**, which had diverged (missing `js/services/notebookStatusService.js`, added by an unrelated later PR). Confirmed via `git merge-tree` that merging the original branch would be conflict-free; nothing from it is lost — 3 of its 4 files are ported here byte-identical, the 4th (this endpoint) is extended, not replaced. The original branch should be considered superseded once this PR merges and is verified on `main`, not deleted before then.
-- **A pre-existing test-environment quirk, unrelated to this endpoint:** the Firestore + Auth emulator pair must be started with `--project demo-classmate-bridge-test-endpoint` for `learningHubAuth.test.js`/`verifyLearnerConnectionEndpoint.test.js` to pass (their own token-minting fixtures are tied to that literal project id).
+- **A pre-existing test-environment quirk, unrelated to this endpoint:** the Firestore + Auth emulator pair must be started with `--project demo-classmate-bridge-test-endpoint` for `learningHubAuth.emulator.test.js`/`verifyLearnerConnectionEndpoint.emulator.test.js` to pass (their own token-minting fixtures are tied to that literal project id). **Update:** this project id and the full correct-cluster run is now `npm run test:emulator:learner-connection` — see `docs/architecture/TEST_SUITE_ORGANIZATION.md`.

@@ -8,7 +8,7 @@
  * depends on). Tests the framework-agnostic handlers directly (see
  * functions/src/deviceSignIn/deviceSignInEndpoints.js), not the
  * `onRequest`/CORS glue in functions/index.js — same scoping choice
- * tests/functions/verifyLearnerConnectionEndpoint.test.js already makes
+ * tests/functions/verifyLearnerConnectionEndpoint.emulator.test.js already makes
  * for the identical reason (the glue is thin, hand-inspected, and
  * modeled on the already-covered Slack CORS tests; the real security
  * logic lives in the handler, which is what this file exercises).
@@ -43,7 +43,7 @@ import { mintEmulatorIdToken } from '../emulatorAuthHelpers.js';
 // whatever project the emulator suite was actually started with
 // (`firebase emulators:start --only firestore,auth --project
 // demo-classmate-devicesignin-test`), mirroring the exact same
-// constraint tests/functions/learningHubAuth.test.js's own
+// constraint tests/functions/learningHubAuth.emulator.test.js's own
 // EMULATOR_PROJECT_ID already documents.
 const PROJECT_ID = 'demo-classmate-devicesignin-test';
 const AUTH_EMULATOR_HOST = '127.0.0.1:9099';

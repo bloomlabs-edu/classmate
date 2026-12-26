@@ -1,5 +1,5 @@
 /**
- * tests/functions/getClassroomRosterForLearnerEndpoint.test.js
+ * tests/functions/getClassroomRosterForLearnerEndpoint.emulator.test.js
  *
  * Real emulator tests (Firestore + Auth) for
  * functions/src/getClassroomRosterForLearnerEndpoint.js — the read-only
@@ -10,7 +10,7 @@
  * fallback), and the exact, minimized field set the response ever
  * returns.
  *
- * Mirrors tests/functions/verifyLearnerConnectionEndpoint.test.js's own
+ * Mirrors tests/functions/verifyLearnerConnectionEndpoint.emulator.test.js's own
  * structure and project-id convention so this file can run in the same
  * shared emulator session as its sibling endpoint suites.
  *

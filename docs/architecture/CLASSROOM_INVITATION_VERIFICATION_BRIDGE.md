@@ -385,7 +385,7 @@ passing:
   list-query pattern (succeeds for the owning teacher, returns nothing
   for another classroom's teacher — proving the query itself cannot be
   used to enumerate another classroom).
-- **`tests/server/verifyLearnerConnection.test.js`** — 18/18 pass,
+- **`tests/server/verifyLearnerConnection.emulator.test.js`** — 18/18 pass,
   against the same emulator via `firebase-admin`. Covers: valid
   verification; wrong classroom; wrong student (nonexistent and
   cross-classroom-roster variants); the relationship-hijack ("wrong
@@ -403,8 +403,8 @@ passing:
 
 **Update (production endpoint round): +27 more, also passing** — see
 §27–§29:
-- `tests/functions/learningHubAuth.test.js` — 7/7, real Auth emulator.
-- `tests/functions/verifyLearnerConnectionEndpoint.test.js` — 20/20,
+- `tests/functions/learningHubAuth.emulator.test.js` — 7/7, real Auth emulator.
+- `tests/functions/verifyLearnerConnectionEndpoint.emulator.test.js` — 20/20,
   real Firestore + Auth emulators.
 
 **Combined bridge + endpoint total: 73/73.**
@@ -470,6 +470,14 @@ the full suite this way twice). This is a property of how these two
 new test files share a single emulator process, not a flaw in the
 product code or in the rules themselves — both suites are 100% green
 individually under any execution order.
+
+**Update:** this is now enforced by `npm run test:emulator:learner-connection`
+(`scripts/testLearnerConnectionEmulatorSuites.mjs`) rather than relying
+on whoever runs this suite to remember the flag — see
+`docs/architecture/TEST_SUITE_ORGANIZATION.md` for the canonical,
+consolidated reference (this note, and the identical one in
+`NOTEBOOK_OBLIGATIONS_ENDPOINT.md`, are both preserved here for
+history but should no longer be the thing anyone has to find first).
 
 ## 15. Deliberate Scope Decisions
 
@@ -554,7 +562,7 @@ token's RSA signature is verified against Google's own public
 certificate endpoint, identical for every Firebase project — the only
 Learning-Hub-specific input is its (non-secret) project ID, used to
 check the token's `aud` claim actually matches. Proven against the
-real Auth emulator (`tests/functions/learningHubAuth.test.js`, 7/7):
+real Auth emulator (`tests/functions/learningHubAuth.emulator.test.js`, 7/7):
 valid token from the configured project succeeds; a real, well-formed,
 unexpired token whose audience does NOT match the configured project
 fails identically to a garbage string (anti-oracle preserved at this
@@ -587,7 +595,7 @@ does not invent a schema, and does not attempt to read any Learning
 Hub project. **Practical consequence: with today's real, production
 default, no request — however well-authenticated — can reach an
 ACTIVE relationship through this endpoint.** This was proven directly,
-not assumed (`tests/functions/verifyLearnerConnectionEndpoint.test.js`,
+not assumed (`tests/functions/verifyLearnerConnectionEndpoint.emulator.test.js`,
 "PRODUCTION DEFAULT" test): a fully authenticated, perfectly
 well-formed request is still rejected with the generic failure, and no
 Firestore document is created. This is the strongest currently-honest
@@ -735,18 +743,18 @@ flow ever makes; `redeemStudentCode()` was deleted. A learner whose
 request is still PENDING simply sees that status — there is nothing
 left for them to "finish."
 
-**Tests:** `tests/server/activateLearnerConnection.test.js` (14/14 —
+**Tests:** `tests/server/activateLearnerConnection.emulator.test.js` (14/14 —
 success, classroom-not-found, forbidden x2, student-not-on-roster x2,
 not-pending x4, cross-learner isolation, concurrent activation x2,
-missing-fields) and `tests/functions/activateLearnerConnectionEndpoint.test.js`
+missing-fields) and `tests/functions/activateLearnerConnectionEndpoint.emulator.test.js`
 (13/13 — unauthenticated x3, invalid-request x4, success, forbidden,
 student-not-on-roster, not-pending, classroom-not-found, no-sensitive-
 logging). Combined with the pre-existing §12 bridge suite (86/86 across
-`tests/server/verifyLearnerConnection.test.js`,
-`tests/server/activateLearnerConnection.test.js`,
-`tests/functions/verifyLearnerConnectionEndpoint.test.js`,
-`tests/functions/activateLearnerConnectionEndpoint.test.js`,
-`tests/functions/learningHubAuth.test.js`, and the model/shared-constant
+`tests/server/verifyLearnerConnection.emulator.test.js`,
+`tests/server/activateLearnerConnection.emulator.test.js`,
+`tests/functions/verifyLearnerConnectionEndpoint.emulator.test.js`,
+`tests/functions/activateLearnerConnectionEndpoint.emulator.test.js`,
+`tests/functions/learningHubAuth.emulator.test.js`, and the model/shared-constant
 parity suites), all green. No new UI-level (DOM/Playwright) test was
 added for `ConnectLearningHubView.js` — none existed for this view
 before this change either, so this preserves rather than regresses
