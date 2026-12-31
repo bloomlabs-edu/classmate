@@ -615,7 +615,21 @@ export function createClassroom(details, owner) {
   // generated the normal way, at creation, could never actually
   // resolve. Both mappings need creating right here, for both codes,
   // the moment a classroom is created.
-  createJoinCodeMapping(classroom.classroomJoinCode, classroom.id, MEMBER_ROLES.TEACHER);
+  // createdByUid (forged-mapping remediation) is REQUIRED by
+  // firestore.rules' own joinCodes/{code} create rule
+  // (createdByUid == request.auth.uid) — omitting it here was a real,
+  // confirmed bug: the write would be silently denied and swallowed by
+  // createJoinCodeMapping()'s own .catch(console.error), leaving a
+  // freshly created classroom's co-teacher join code unresolvable until
+  // a teacher happened to visit Settings and trigger the self-heal
+  // repair path. `owner` is this function's own real creating-teacher
+  // parameter (see this function's header comment) — `owner.uid` is the
+  // correct, real creator, not a placeholder.
+  createJoinCodeMapping(classroom.classroomJoinCode, classroom.id, MEMBER_ROLES.TEACHER, owner.uid);
+  // studentJoinCodes has no createdByUid requirement at all (its own
+  // create rule is unconditional, `allow create: if request.auth !=
+  // null`, unaffected by the forged-mapping remediation — that
+  // remediation only ever targeted joinCodes) — unchanged, 2 args only.
   createStudentJoinCodeMapping(classroom.classroomStudentJoinCode, classroom.id);
   return classroom;
 }
