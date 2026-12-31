@@ -298,10 +298,9 @@ export const joinClassroomByCode = onRequest({ cors: false, invoker: 'public' },
       now: () => Date.now(),
       verifyIdToken: (idToken) => getAuth().verifyIdToken(idToken).then((decoded) => decoded.uid),
       // Trust-cutoff remediation (see src/classroomJoin/config.js's own
-      // JOIN_CODE_TRUST_CUTOFF comment): deliberately still `null` —
-      // every redemption fails closed in production until a human
-      // finalizes the real cutoff as part of the (not yet authorized)
-      // forged-mapping-remediation rules deploy.
+      // JOIN_CODE_TRUST_CUTOFF comment): finalized to the real
+      // production rules-deploy timestamp — the forged-mapping
+      // remediation's strict joinCodes create rule is now live.
       trustCutoff: JOIN_CODE_TRUST_CUTOFF,
     },
   });

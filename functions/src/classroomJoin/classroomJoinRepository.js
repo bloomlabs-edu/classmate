@@ -75,28 +75,30 @@ export async function resolveJoinCodeAdmin(adminDb, code, { trustCutoff = JOIN_C
 
   // TRUST-CUTOFF REMEDIATION (found by independent, multi-round
   // security review): `createdByUid` re-verification below proves "the
-  // document CLAIMS this uid created it" — but the CURRENTLY-LIVE
+  // document CLAIMS this uid created it" — but the OLD, now-retired
   // `joinCodes/{code}` create rule (`allow create: if request.auth !=
-  // null`, see firestore.rules' own comment — the forged-mapping
-  // remediation's strict rule has not been deployed yet) lets ANY
-  // authenticated caller set `createdByUid` to ANY value they like,
-  // including a real teacher's own uid. A forger could spoof a real
-  // member's uid and the role re-check below would wrongly trust it.
-  // `createdByUid` only becomes cryptographically meaningful for
-  // documents created AFTER the strict rule actually goes live — so
-  // gate on Firestore's own SERVER-ASSIGNED `createTime` (never a
-  // document field, never client-settable, impossible to forge) FIRST,
-  // unconditionally, before ever looking at `createdByUid` at all.
+  // null`, see firestore.rules' own comment — replaced by the strict,
+  // membership-checked rule as of the PR #37 rules deploy) used to let
+  // ANY authenticated caller set `createdByUid` to ANY value they
+  // liked, including a real teacher's own uid. A forger could have
+  // spoofed a real member's uid and the role re-check below would have
+  // wrongly trusted it. `createdByUid` only became cryptographically
+  // meaningful for documents created AFTER the strict rule actually
+  // went live — so this gates on Firestore's own SERVER-ASSIGNED
+  // `createTime` (never a document field, never client-settable,
+  // impossible to forge) FIRST, unconditionally, before ever looking
+  // at `createdByUid` at all.
   //
-  // FAIL CLOSED, deliberately strict: an unset/null cutoff (see
-  // config.js's own JOIN_CODE_TRUST_CUTOFF — `null` until a real
-  // rules deploy happens, not yet authorized) means NOTHING can be
-  // trusted yet, so every redemption is rejected — this function
-  // cannot be accidentally "live" before a human deliberately
-  // finalizes the real cutoff. Equally fails closed if `createTime`
-  // itself is missing or not a valid Timestamp for any reason (should
-  // be structurally impossible for a real Firestore document, but
-  // never assumed).
+  // FAIL CLOSED, deliberately strict: config.js's own
+  // JOIN_CODE_TRUST_CUTOFF is now FINALIZED to the real production
+  // deploy timestamp — see that constant's own comment for the exact
+  // confirmed value and how it was established. Any caller still
+  // passing an unset/null/invalid override (e.g. a misconfigured test)
+  // fails closed here too — nothing is trusted without a genuinely
+  // valid cutoff to compare against. Equally fails closed if
+  // `createTime` itself is missing or not a valid Timestamp for any
+  // reason (should be structurally impossible for a real Firestore
+  // document, but never assumed).
   if (!isValidTimestamp(trustCutoff) || !isValidTimestamp(snap.createTime)) return null;
 
   // BOUNDARY DECISION: EXCLUSIVE. A document created in the exact same

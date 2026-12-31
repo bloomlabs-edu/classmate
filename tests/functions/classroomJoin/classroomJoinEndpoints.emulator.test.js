@@ -29,7 +29,7 @@ import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
 import { handleJoinClassroomByCode } from '../../../functions/src/classroomJoin/classroomJoinEndpoints.js';
 import { resolveJoinCodeAdmin, addSelfAsMemberAdmin } from '../../../functions/src/classroomJoin/classroomJoinRepository.js';
-import { RATE_LIMITS } from '../../../functions/src/classroomJoin/config.js';
+import { RATE_LIMITS, JOIN_CODE_TRUST_CUTOFF } from '../../../functions/src/classroomJoin/config.js';
 import { mintEmulatorIdToken } from '../emulatorAuthHelpers.js';
 
 const PROJECT_ID = 'demo-classmate-classroomjoin-test';
@@ -566,13 +566,21 @@ describe('resolveJoinCodeAdmin — trust-cutoff remediation (createTime gate, in
     assert.equal(resolved, null);
   });
 
-  test('UNSET trustCutoff (null, the real production default until a human finalizes it — see config.js) → every redemption fails closed, even an otherwise-perfect post-cutoff-shaped document', async () => {
+  // config.js's own JOIN_CODE_TRUST_CUTOFF is now FINALIZED to the real
+  // production rules-deploy timestamp (see that constant's own
+  // comment) — these two tests no longer exercise the real production
+  // default (which used to be `null` before finalization); they now
+  // deliberately override with an explicit `null` to prove the
+  // fail-closed behavior itself is still correct defense-in-depth,
+  // independent of whatever the current default happens to be (e.g. if
+  // a future config change ever accidentally unset it again).
+  test('EXPLICIT null trustCutoff override → every redemption still fails closed, even an otherwise-perfect post-cutoff-shaped document', async () => {
     await seedAndGetCreateTime('UNSETCUTOFF', { classroomId: CLASSROOM_A, role: 'teacher', createdByUid: 'teacher-a' });
     const resolved = await resolveJoinCodeAdmin(db, 'UNSETCUTOFF', { trustCutoff: null });
     assert.equal(resolved, null, 'an unset cutoff must never be treated as "no restriction" — it must block everything until deliberately configured');
   });
 
-  test('UNSET trustCutoff via the real handler path (no explicit cutoff passed), confirming the production-shaped default truly fails closed end to end', async () => {
+  test('EXPLICIT null trustCutoff override via the real handler path, confirming the fail-closed behavior holds end to end, not just at the repository layer', async () => {
     await seedAndGetCreateTime('UNSETCUTOFF2', { classroomId: CLASSROOM_A, role: 'teacher', createdByUid: 'teacher-a' });
     const idToken = await mintTeacherIdToken('blocked-by-unset-cutoff-uid');
     const result = await handleJoinClassroomByCode({
@@ -581,6 +589,23 @@ describe('resolveJoinCodeAdmin — trust-cutoff remediation (createTime gate, in
       deps: baseDeps({ trustCutoff: null }),
     });
     assert.deepEqual(result.body, { ok: false, error: 'invalid_or_expired' });
+  });
+
+  // Deliberately NOT a wall-clock-dependent end-to-end test ("does a
+  // code created 'now' succeed by default" would implicitly assume
+  // real current time is after the cutoff — true today, but exactly
+  // the kind of timing dependency this suite has avoided throughout;
+  // every other cutoff scenario above already uses a synthetic,
+  // injected cutoff relative to a real document's own createTime, never
+  // the wall clock). Instead, a direct, deterministic regression guard
+  // against this exact constant ever silently drifting or being reset:
+  test('PRODUCTION DEFAULT, FINALIZED: JOIN_CODE_TRUST_CUTOFF holds the exact confirmed production rules-deploy timestamp, not null and not a different value', () => {
+    assert.ok(JOIN_CODE_TRUST_CUTOFF !== null, 'the cutoff must be finalized, not still the pre-deploy null placeholder');
+    assert.equal(
+      JOIN_CODE_TRUST_CUTOFF.toMillis(),
+      1798724412448,
+      'must equal 2026-12-31T13:40:12.448Z — the confirmed moment firebase-hosting-merge.yml released firestore.rules to cloud.firestore for PR #37'
+    );
   });
 });
 

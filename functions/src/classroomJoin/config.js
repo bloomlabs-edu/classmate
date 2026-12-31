@@ -26,6 +26,7 @@
  * rate-limiter every endpoint in this codebase shares rather than each
  * inventing its own.
  */
+import { Timestamp } from 'firebase-admin/firestore';
 
 export const RATE_LIMITS = Object.freeze({
   joinClassroomByCode: Object.freeze({ maxAttempts: 10, windowMs: 60 * 1000 }),
@@ -67,15 +68,14 @@ export const JOIN_CODE_LENGTH = 6;
 /**
  * JOIN_CODE_TRUST_CUTOFF — closes a gap `createdByUid` re-verification
  * alone cannot: that field only proves "a document claims this uid
- * created it," which the OLD, still-currently-live permissive
- * `joinCodes/{code}` create rule (`allow create: if request.auth !=
- * null`, no membership check at all) let ANY authenticated caller set
- * to ANY value, including a real teacher's own uid — a forger could
- * spoof a real member's uid as `createdByUid` and
- * resolveJoinCodeAdmin()'s own role re-check would wrongly trust it.
- * `createdByUid` is cryptographically meaningful ONLY for documents
- * created under the NEW, strict create rule (PR #37's forged-mapping
- * remediation) — which has not been deployed yet.
+ * created it," which the OLD, now-retired permissive `joinCodes/{code}`
+ * create rule (`allow create: if request.auth != null`, no membership
+ * check at all) let ANY authenticated caller set to ANY value,
+ * including a real teacher's own uid — a forger could spoof a real
+ * member's uid as `createdByUid` and resolveJoinCodeAdmin()'s own role
+ * re-check would have wrongly trusted it. `createdByUid` is
+ * cryptographically meaningful ONLY for documents created under the
+ * NEW, strict create rule (PR #37's forged-mapping remediation).
  *
  * The fix: gate every redemption on Firestore's own SERVER-ASSIGNED
  * `DocumentSnapshot.createTime` (confirmed via the installed
@@ -87,18 +87,18 @@ export const JOIN_CODE_LENGTH = 6;
  * AFTER the new strict rules actually went live can possibly have been
  * subject to them.
  *
- * DELIBERATELY `null` — A PLACEHOLDER, NOT A REAL CUTOFF. This must be
- * replaced with the real Firestore Timestamp of the moment the
- * forged-mapping-remediation `firestore.rules` deploy actually goes
- * live in production — a value that does not exist yet, because that
- * deploy has not been authorized. See resolveJoinCodeAdmin()'s own
- * fail-closed handling: while this stays `null`, EVERY redemption is
- * rejected, by design — this feature does not function at all in
- * production until a human deliberately finalizes this value as part
- * of (and no earlier than) the actual rules deploy. DO NOT set this to
- * a guessed, approximate, or "close enough" timestamp — an early guess
- * would let pre-remediation forged documents slip through; this value
- * has exactly one correct answer, and it isn't knowable before the
- * deploy it describes has actually happened.
+ * FINALIZED, PRODUCTION VALUE — the strict rules are now LIVE.
+ * `1798724412448` is the exact Unix-millisecond timestamp of
+ * `2026-12-31T13:40:12.4481553Z`, the moment `firebase-hosting-merge.yml`
+ * (PR #37's merge to `main`, commit `ab0486b`) deployed the
+ * forged-mapping-remediation `firestore.rules` to `cloud.firestore` —
+ * confirmed directly from that CI run's own log line (`✔  firestore:
+ * released rules firestore.rules to cloud.firestore`), not guessed or
+ * approximated. This value is final for THIS trust boundary: do not
+ * change it for a later redeployment of the same rules content. A
+ * genuinely different, future change that reopens or alters this same
+ * `joinCodes` create trust boundary would need its own new cutoff at
+ * that later deploy's own real timestamp — not a reason to touch this
+ * one preemptively.
  */
-export const JOIN_CODE_TRUST_CUTOFF = null;
+export const JOIN_CODE_TRUST_CUTOFF = Timestamp.fromMillis(1798724412448);
