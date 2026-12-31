@@ -335,10 +335,63 @@ describe('resolveJoinCodeAdmin — forged-mapping remediation, redemption-time r
     assert.equal(await resolveJoinCodeAdmin(db, 'CREATEDBYFORMER'), null, 'a mapping created by a now-removed member must stop working, not keep granting access forever');
   });
 
-  test('a legacy mapping (no createdByUid) is grandfathered and still resolves, even though no creator can be re-verified for it', async () => {
+  test('a legacy mapping (no createdByUid KEY at all) is grandfathered and still resolves, even though no creator can be re-verified for it', async () => {
     await db.collection('joinCodes').doc('NOCREATOR').set({ classroomId: CLASSROOM_A, role: 'teacher' });
     const resolved = await resolveJoinCodeAdmin(db, 'NOCREATOR');
     assert.deepEqual(resolved, { classroomId: CLASSROOM_A, role: 'teacher' });
+  });
+
+  // EDGE CASE FIX (found by independent security review): resolveJoinCodeAdmin()
+  // must use an EXISTENCE check on the createdByUid field key
+  // (`'createdByUid' in data`), never a truthiness check on its value.
+  // A truthiness check (`if (createdByUid)`) would treat a FORGED
+  // mapping containing `createdByUid: ""` or `createdByUid: null` as
+  // if the field were genuinely absent — both are falsy — silently
+  // granting it the legacy-trust path this exact describe block exists
+  // to close. These tests prove each malformed-but-present value is
+  // rejected outright, never slipping into the legacy path.
+  test('EDGE CASE: createdByUid present as an EMPTY STRING is rejected, never treated as absent', async () => {
+    await db.collection('joinCodes').doc('EMPTYSTRING').set({ classroomId: CLASSROOM_A, role: 'teacher', createdByUid: '' });
+    assert.equal(await resolveJoinCodeAdmin(db, 'EMPTYSTRING'), null, 'an empty-string createdByUid must never be treated as a genuinely legacy (absent) mapping');
+  });
+
+  test('EDGE CASE: createdByUid present as NULL is rejected, never treated as absent', async () => {
+    await db.collection('joinCodes').doc('NULLCREATOR').set({ classroomId: CLASSROOM_A, role: 'teacher', createdByUid: null });
+    assert.equal(await resolveJoinCodeAdmin(db, 'NULLCREATOR'), null, 'a null createdByUid must never be treated as a genuinely legacy (absent) mapping');
+  });
+
+  test('EDGE CASE: createdByUid present as a NON-STRING (number) is rejected, never treated as absent', async () => {
+    await db.collection('joinCodes').doc('NUMBERCREATOR').set({ classroomId: CLASSROOM_A, role: 'teacher', createdByUid: 12345 });
+    assert.equal(await resolveJoinCodeAdmin(db, 'NUMBERCREATOR'), null, 'a non-string createdByUid must never be treated as a genuinely legacy (absent) mapping');
+  });
+
+  test('EDGE CASE: a valid-looking createdByUid string whose creator has since lost their authorized role is rejected (same re-verification as the MEMBERSHIP CHANGED test above, exercised via a non-owner role transition)', async () => {
+    await db.collection('classrooms').doc(CLASSROOM_A).set(
+      { memberUids: ['teacher-a', 'demoted-pm-uid'], members: { 'demoted-pm-uid': { role: 'program_manager', displayName: 'Demoted PM', joinedAt: '2026-01-01T00:00:00.000Z' } } },
+      { merge: true }
+    );
+    await db.collection('joinCodes').doc('DEMOTED').set({ classroomId: CLASSROOM_A, role: 'program_manager', createdByUid: 'demoted-pm-uid' });
+    assert.notEqual(await resolveJoinCodeAdmin(db, 'DEMOTED'), null, 'sanity: resolves while still authorized');
+
+    // Demoted to viewer (zero permissions) rather than removed outright — still must fail, since 'viewer' is not in JOIN_CODE_CREATOR_ROLES.
+    await db.collection('classrooms').doc(CLASSROOM_A).set(
+      { members: { 'demoted-pm-uid': { role: 'viewer', displayName: 'Demoted PM', joinedAt: '2026-01-01T00:00:00.000Z' } } },
+      { merge: true }
+    );
+    assert.equal(await resolveJoinCodeAdmin(db, 'DEMOTED'), null, 'a creator demoted to a non-authorized role (e.g. viewer) must no longer be trusted, even though they are still technically a member');
+  });
+
+  test('POSITIVE CASE: a mapping created by a currently-authorized member resolves correctly (not just negatives tested)', async () => {
+    await db.collection('classrooms').doc(CLASSROOM_A).set(
+      { memberUids: ['teacher-a', 'currently-authorized-uid'], members: { 'currently-authorized-uid': { role: 'teacher', displayName: 'Currently Authorized', joinedAt: '2026-01-01T00:00:00.000Z' } } },
+      { merge: true }
+    );
+    await db.collection('joinCodes').doc('STILLGOOD').set({ classroomId: CLASSROOM_A, role: 'teacher', createdByUid: 'currently-authorized-uid' });
+    assert.deepEqual(await resolveJoinCodeAdmin(db, 'STILLGOOD'), { classroomId: CLASSROOM_A, role: 'teacher' });
+
+    const idToken = await mintTeacherIdToken('redeemer-of-still-good-code-uid');
+    const result = await handleJoinClassroomByCode({ authorizationHeader: `Bearer ${idToken}`, body: { code: 'STILLGOOD' }, deps: baseDeps() });
+    assert.equal(result.body.ok, true);
   });
 });
 

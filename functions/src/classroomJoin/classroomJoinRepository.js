@@ -58,7 +58,8 @@ export async function resolveJoinCodeAdmin(adminDb, code) {
   const snap = await adminDb.collection('joinCodes').doc(code).get();
   if (!snap.exists) return null;
 
-  const { classroomId, role, createdByUid } = snap.data();
+  const data = snap.data();
+  const { classroomId, role } = data;
   if (!classroomId) return null;
 
   const classroomSnap = await adminDb.collection('classrooms').doc(classroomId).get();
@@ -91,8 +92,22 @@ export async function resolveJoinCodeAdmin(adminDb, code) {
   // mapping. This does not retroactively validate (a) vs (b) above —
   // documented here plainly rather than overclaiming a guarantee this
   // function cannot actually make.
-  if (createdByUid) {
-    const creatorRole = members[createdByUid]?.role;
+  //
+  // EDGE CASE FIX (found by independent security review of the fix
+  // above): this MUST be an existence check on the field key itself
+  // (`'createdByUid' in data`), never a truthiness check on its value
+  // (`if (createdByUid)`). A truthiness check treats a FORGED mapping
+  // containing `createdByUid: ""` or `createdByUid: null` as if the
+  // field were genuinely absent — both are falsy — silently granting
+  // it the legacy-trust path and defeating the whole point of this
+  // re-verification. A present-but-invalid value (empty string, null,
+  // a number, any non-string) must be rejected outright, NEVER treated
+  // as "absent" — only a field that is truly missing from the document
+  // may take the legacy path.
+  if (Object.prototype.hasOwnProperty.call(data, 'createdByUid')) {
+    const creatorUid = data.createdByUid;
+    if (typeof creatorUid !== 'string' || creatorUid.length === 0) return null;
+    const creatorRole = members[creatorUid]?.role;
     if (!JOIN_CODE_CREATOR_ROLES.includes(creatorRole)) return null;
   }
 
