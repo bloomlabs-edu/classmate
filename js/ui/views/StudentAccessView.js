@@ -386,7 +386,7 @@ function createInviteCoTeacherTile(classroom, currentUser, rerender) {
     generateButton.addEventListener('click', () => {
       ensureJoinCode(classroom);
       workspaceService.save(classroom);
-      workspaceService.createJoinCodeMapping(classroom.classroomJoinCode, classroom.id, MEMBER_ROLES.TEACHER);
+      workspaceService.createJoinCodeMapping(classroom.classroomJoinCode, classroom.id, MEMBER_ROLES.TEACHER, currentUser.uid);
       rerender();
     });
     card.appendChild(generateButton);
@@ -423,7 +423,7 @@ function createInviteCoTeacherTile(classroom, currentUser, rerender) {
     // rules make that an expected, silent permission-denied no-op, not
     // a real error.
     if (classroom.classroomJoinCode) {
-      workspaceService.repairJoinCodeMapping(classroom.classroomJoinCode, classroom.id, MEMBER_ROLES.TEACHER);
+      workspaceService.repairJoinCodeMapping(classroom.classroomJoinCode, classroom.id, MEMBER_ROLES.TEACHER, currentUser.uid);
     }
     try {
       await navigator.clipboard.writeText(classroom.classroomJoinCode);
@@ -486,7 +486,7 @@ function createInviteProgramManagerTile(classroom, currentUser, rerender) {
     generateButton.addEventListener('click', () => {
       ensureProgramManagerJoinCode(classroom);
       workspaceService.save(classroom);
-      workspaceService.createJoinCodeMapping(classroom.programManagerJoinCode, classroom.id, MEMBER_ROLES.PROGRAM_MANAGER);
+      workspaceService.createJoinCodeMapping(classroom.programManagerJoinCode, classroom.id, MEMBER_ROLES.PROGRAM_MANAGER, currentUser.uid);
       rerender();
     });
     card.appendChild(generateButton);

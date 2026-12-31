@@ -28,6 +28,7 @@ import admin from 'firebase-admin';
 import { getFirestore } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
 import { handleJoinClassroomByCode } from '../../../functions/src/classroomJoin/classroomJoinEndpoints.js';
+import { resolveJoinCodeAdmin, addSelfAsMemberAdmin } from '../../../functions/src/classroomJoin/classroomJoinRepository.js';
 import { RATE_LIMITS } from '../../../functions/src/classroomJoin/config.js';
 import { mintEmulatorIdToken } from '../emulatorAuthHelpers.js';
 
@@ -284,5 +285,114 @@ describe('handleJoinClassroomByCode — existing teacher workflows preserved', (
     assert.equal(second.body.ok, true);
     const classroomSnap = await db.collection('classrooms').doc(CLASSROOM_A).get();
     assert.equal(classroomSnap.data().members['rejoin-uid'].displayName, 'Second');
+  });
+
+  // 7. Backward compatibility, made explicit (already implicitly proven
+  // by every "legitimate joins" test above, since JOINCO/PMCODE1/
+  // LEGACY1 are all seeded WITHOUT createdByUid, exactly like every
+  // mapping created before the forged-mapping remediation existed).
+  test('7. LEGACY/EXISTING invitation codes (no createdByUid at all, predating the forged-mapping remediation) continue to work unchanged — grandfathered, not silently invalidated', async () => {
+    const idToken = await mintTeacherIdToken('legacy-code-still-works-uid');
+    const result = await handleJoinClassroomByCode({ authorizationHeader: `Bearer ${idToken}`, body: { code: 'JOINCO' }, deps: baseDeps() });
+    assert.equal(result.body.ok, true);
+    assert.equal(result.body.classroomId, CLASSROOM_A);
+  });
+});
+
+describe('resolveJoinCodeAdmin — forged-mapping remediation, redemption-time re-verification', () => {
+  test('6. a forged mapping (simulating a client somehow bypassing the create rule, or a pre-fix forged document) cannot be redeemed if createdByUid names a uid that is NOT an authorized member', async () => {
+    await db.collection('joinCodes').doc('FORGED1').set({
+      classroomId: CLASSROOM_A,
+      role: 'teacher',
+      createdByUid: 'never-was-a-member-uid', // not in classrooms/{CLASSROOM_A}.members at all
+    });
+    const resolved = await resolveJoinCodeAdmin(db, 'FORGED1');
+    assert.equal(resolved, null, 'a mapping whose claimed creator is not an authorized member must never resolve');
+
+    const idToken = await mintTeacherIdToken('attacker-using-forged-mapping-uid');
+    const result = await handleJoinClassroomByCode({ authorizationHeader: `Bearer ${idToken}`, body: { code: 'FORGED1' }, deps: baseDeps() });
+    assert.deepEqual(result.body, { ok: false, error: 'invalid_or_expired' });
+    const classroomSnap = await db.collection('classrooms').doc(CLASSROOM_A).get();
+    assert.equal(classroomSnap.data().members['attacker-using-forged-mapping-uid'], undefined);
+  });
+
+  test('MEMBERSHIP CHANGED AFTER CREATION: a mapping created by a real teacher who has since been removed from the classroom stops working — re-verified at REDEMPTION time, not just creation time', async () => {
+    await db.collection('classrooms').doc(CLASSROOM_A).set(
+      { memberUids: ['teacher-a', 'formerly-a-teacher-uid'], members: { 'formerly-a-teacher-uid': { role: 'teacher', displayName: 'Former Teacher', joinedAt: '2026-01-01T00:00:00.000Z' } } },
+      { merge: true }
+    );
+    await db.collection('joinCodes').doc('CREATEDBYFORMER').set({ classroomId: CLASSROOM_A, role: 'teacher', createdByUid: 'formerly-a-teacher-uid' });
+
+    // Sanity: while still a member, the mapping resolves normally.
+    assert.notEqual(await resolveJoinCodeAdmin(db, 'CREATEDBYFORMER'), null);
+
+    // The teacher is removed (e.g. by the owner) — memberUids/members no longer contains them.
+    await db.collection('classrooms').doc(CLASSROOM_A).set(
+      { memberUids: ['teacher-a'], members: { 'formerly-a-teacher-uid': admin.firestore.FieldValue.delete() } },
+      { merge: true }
+    );
+
+    assert.equal(await resolveJoinCodeAdmin(db, 'CREATEDBYFORMER'), null, 'a mapping created by a now-removed member must stop working, not keep granting access forever');
+  });
+
+  test('a legacy mapping (no createdByUid) is grandfathered and still resolves, even though no creator can be re-verified for it', async () => {
+    await db.collection('joinCodes').doc('NOCREATOR').set({ classroomId: CLASSROOM_A, role: 'teacher' });
+    const resolved = await resolveJoinCodeAdmin(db, 'NOCREATOR');
+    assert.deepEqual(resolved, { classroomId: CLASSROOM_A, role: 'teacher' });
+  });
+});
+
+describe('addSelfAsMemberAdmin — atomicity (forged-mapping remediation follow-up)', () => {
+  test('10a. a simulated commit failure leaves NEITHER the classroom membership NOR the classroomRefs write committed — not just one of the two', async () => {
+    const failingDb = {
+      collection: db.collection.bind(db),
+      batch: () => {
+        const batch = db.batch();
+        return {
+          set: batch.set.bind(batch),
+          commit: async () => {
+            throw new Error('simulated transient commit failure');
+          },
+        };
+      },
+    };
+
+    await assert.rejects(() => addSelfAsMemberAdmin(failingDb, CLASSROOM_A, 'partial-failure-uid', { role: 'teacher', displayName: 'X', joinedAt: '2026-12-31T00:00:00.000Z' }));
+
+    const classroomSnap = await db.collection('classrooms').doc(CLASSROOM_A).get();
+    assert.equal(classroomSnap.data().members['partial-failure-uid'], undefined, 'members write must not have landed');
+    assert.ok(!(classroomSnap.data().memberUids || []).includes('partial-failure-uid'), 'memberUids write must not have landed either');
+    const refSnap = await db.collection('users').doc('partial-failure-uid').collection('classroomRefs').doc(CLASSROOM_A).get();
+    assert.equal(refSnap.exists, false, 'classroomRefs write must not have landed — proving this really is all-or-nothing, not just the first write succeeding alone');
+  });
+
+  test('10b. retrying after a failed attempt is safe: no duplicate or corrupted state results', async () => {
+    let shouldFail = true;
+    const sometimesFailingDb = {
+      collection: db.collection.bind(db),
+      batch: () => {
+        const batch = db.batch();
+        return {
+          set: batch.set.bind(batch),
+          commit: async () => {
+            if (shouldFail) throw new Error('simulated transient commit failure');
+            return batch.commit();
+          },
+        };
+      },
+    };
+
+    await assert.rejects(() =>
+      addSelfAsMemberAdmin(sometimesFailingDb, CLASSROOM_A, 'retry-uid', { role: 'teacher', displayName: 'Retry', joinedAt: '2026-12-31T00:00:00.000Z' })
+    );
+    shouldFail = false;
+    await addSelfAsMemberAdmin(sometimesFailingDb, CLASSROOM_A, 'retry-uid', { role: 'teacher', displayName: 'Retry', joinedAt: '2026-12-31T00:00:00.000Z' });
+
+    const classroomSnap = await db.collection('classrooms').doc(CLASSROOM_A).get();
+    assert.deepEqual(classroomSnap.data().members['retry-uid'], { role: 'teacher', displayName: 'Retry', joinedAt: '2026-12-31T00:00:00.000Z' });
+    assert.equal((classroomSnap.data().memberUids || []).filter((uid) => uid === 'retry-uid').length, 1, 'exactly one occurrence — arrayUnion is idempotent, no duplicate entries from the retry');
+    const refSnap = await db.collection('users').doc('retry-uid').collection('classroomRefs').doc(CLASSROOM_A).get();
+    assert.equal(refSnap.exists, true);
+    assert.equal(refSnap.data().role, 'teacher');
   });
 });

@@ -44,5 +44,22 @@ export const RATE_LIMITS = Object.freeze({
  */
 export const SELF_JOINABLE_ROLES = Object.freeze(['teacher', 'program_manager']);
 
+/**
+ * Which EXISTING member roles may create a joinCodes/{code} mapping at
+ * all (forged-mapping remediation) — a DIFFERENT list from
+ * SELF_JOINABLE_ROLES above, and deliberately so: OWNER is never
+ * self-joinable (an owner is only ever set at classroom creation or a
+ * future transfer-ownership flow), but an owner obviously must still be
+ * able to generate/share their own classroom's join codes. VIEWER is
+ * excluded (js/config/memberRoles.js's own ROLE_PERMISSIONS grants it
+ * zero permissions, by design). STUDENT/PARENT/HEAD_MASTER are
+ * excluded because, per that same file's header comment, they are
+ * reserved, provider-agnostic PLACEHOLDERS — no code path anywhere in
+ * this app has ever assigned any of them to a real uid in
+ * `members`/`memberUids`. Must stay in sync with firestore.rules' own
+ * JOIN_CODE_CREATOR_ROLES().
+ */
+export const JOIN_CODE_CREATOR_ROLES = Object.freeze(['owner', 'teacher', 'program_manager']);
+
 /** Matches utils/idGenerator.js's own JOIN_CODE_LENGTH — kept as a separate literal here (not imported), same reasoning as functions/src/studentJoin/config.js's own STUDENT_JOIN_CODE_LENGTH: that module is client-only. */
 export const JOIN_CODE_LENGTH = 6;

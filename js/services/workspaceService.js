@@ -691,9 +691,9 @@ export async function reloadClassroomFromServer(classroomId) {
   }
 }
 
-/** Fire-and-forget, matching save()'s pattern — called once, alongside saving a classroom that just generated a new join code (see classroomService.ensureJoinCode()/ensureProgramManagerJoinCode()). `role` is baked into the mapping at generation time — see repositories/classroomRepository.js's own createJoinCodeMapping() doc comment. */
-export function createJoinCodeMapping(code, classroomId, role) {
-  repository.createJoinCodeMapping(code, classroomId, role).catch((error) => {
+/** Fire-and-forget, matching save()'s pattern — called once, alongside saving a classroom that just generated a new join code (see classroomService.ensureJoinCode()/ensureProgramManagerJoinCode()). `role` is baked into the mapping at generation time — see repositories/classroomRepository.js's own createJoinCodeMapping() doc comment. `createdByUid` (joinCodes forged-mapping remediation) must be the real caller's own uid — firestore.rules' create rule rejects anything else. */
+export function createJoinCodeMapping(code, classroomId, role, createdByUid) {
+  repository.createJoinCodeMapping(code, classroomId, role, createdByUid).catch((error) => {
     console.error('[workspaceService] Failed to create join code mapping:', error);
   });
 }
@@ -707,31 +707,45 @@ export function createJoinCodeMapping(code, classroomId, role) {
  * file's own header comment on the real incident this fixes).
  *
  * firestore.rules' own joinCodes/{code} match block allows `create`
- * unconditionally for any authenticated user, but denies `update`
+ * only for an authenticated, CURRENTLY-authorized classroom member
+ * (owner/teacher/program_manager — see that rule's own comment, added
+ * by the joinCodes forged-mapping remediation), and denies `update`
  * unconditionally too (`allow update, delete: if false`) — proven,
- * not assumed, via the real Rules Emulator: this is also exactly what
- * makes an EXISTING mapping impossible to hijack/redirect by anyone,
- * including the classroom's own owner calling this same function again
- * (see tests/rules/joinCodesReadSecurity.rules.test.js). Firestore
- * classifies a plain setDoc() on a document that already exists as an
- * `update`, so re-issuing an already-correct mapping here ALWAYS fails
- * with `permission-denied` — this is the expected, intentional
- * create-only no-op, not a real error, and must never be logged as
- * one. An existence check to skip the write entirely was considered
- * and deliberately rejected: joinCodes/{code} IS readable
- * (`allow read: if request.auth != null`), but studentJoinCodes/{code}
- * (repairStudentJoinCodeMapping() below) is not (`allow read: if
- * false`) — a read-then-skip approach would only work for one of the
- * two codes, so this function instead classifies the write's own
- * result uniformly for both, keeping the two self-heal paths
- * consistent rather than optimizing one at the cost of symmetry.
+ * not assumed, via the real Rules Emulator: the `update` denial is
+ * what makes an EXISTING mapping impossible to hijack/redirect by
+ * anyone, including the classroom's own owner calling this same
+ * function again (see tests/rules/joinCodesReadSecurity.rules.test.js).
+ * Firestore classifies a plain setDoc() on a document that already
+ * exists as an `update`, so re-issuing an already-correct mapping here
+ * ALWAYS fails with `permission-denied` — this is the expected,
+ * intentional create-only no-op, not a real error, and must never be
+ * logged as one. An existence check to skip the write entirely was
+ * considered and deliberately rejected: joinCodes/{code} is NOT
+ * client-readable at all (`allow read: if false`, same remediation),
+ * and neither is studentJoinCodes/{code} (repairStudentJoinCodeMapping()
+ * below) — a read-then-skip approach isn't available for either code
+ * today, so this function instead classifies the write's own result
+ * uniformly for both, keeping the two self-heal paths consistent.
  *
- * Any OTHER error code (network failure, 'unavailable', a genuinely
- * unauthenticated caller, etc.) is NOT the expected case and is still
- * logged distinctly — this never silently swallows a real problem.
+ * Any OTHER error code (network failure, 'unavailable', etc.) is NOT
+ * the expected case and is still logged distinctly. ONE KNOWN,
+ * UNCHANGED AMBIGUITY carried forward from before this remediation: a
+ * caller who has since LOST their authorized role (removed as a
+ * teacher/owner/program_manager after the mapping was first created)
+ * also gets `permission-denied` on this call, indistinguishable here
+ * from the harmless already-exists case — this function still can't
+ * tell the two apart without an extra read, the same symmetry
+ * trade-off this header comment already explains for the
+ * joinCodes/studentJoinCodes read-ability difference. Not addressed
+ * here: the resulting Cloud-Function-side re-verification at
+ * redemption time (see resolveJoinCodeAdmin()'s own comment) is the
+ * real enforcement point regardless of what this repair call silently
+ * swallows. `createdByUid` (joinCodes forged-mapping remediation) must
+ * be the real caller's own uid, same requirement as
+ * createJoinCodeMapping() above.
  */
-export function repairJoinCodeMapping(code, classroomId, role) {
-  repository.createJoinCodeMapping(code, classroomId, role).catch((error) => {
+export function repairJoinCodeMapping(code, classroomId, role, createdByUid) {
+  repository.createJoinCodeMapping(code, classroomId, role, createdByUid).catch((error) => {
     if (error && error.code === 'permission-denied') return; // expected: mapping already exists and is already correct — create-only rules deny the resulting update, by design
     console.error('[workspaceService] Unexpected failure repairing join code mapping:', error);
   });

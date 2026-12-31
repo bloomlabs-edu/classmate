@@ -246,9 +246,9 @@ class FirestoreClassroomRepository extends ClassroomRepository {
     await batch.commit();
   }
 
-  /** Populates the small public lookup used by "Join a Classroom" — called once, when a join code is first generated (see classroomService.ensureJoinCode()/ensureProgramManagerJoinCode()). `role` is baked in here, at generation time. */
-  async createJoinCodeMapping(code, classroomId, role) {
-    await setDoc(this._joinCodeDoc(code), { classroomId, role });
+  /** Populates the small public lookup used by "Join a Classroom" — called once, when a join code is first generated (see classroomService.ensureJoinCode()/ensureProgramManagerJoinCode()). `role` is baked in here, at generation time. `createdByUid` (joinCodes forged-mapping remediation) is required by firestore.rules' own create rule — see classroomRepository.js's own doc comment on this method. */
+  async createJoinCodeMapping(code, classroomId, role, createdByUid) {
+    await setDoc(this._joinCodeDoc(code), { classroomId, role, createdByUid });
   }
 
   /** Returns `{classroomId, role}` a join code resolves to, or null if the code doesn't exist. */
