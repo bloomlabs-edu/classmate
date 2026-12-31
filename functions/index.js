@@ -52,6 +52,7 @@ import {
 import { handleVerifyLearnerConnectionRequest } from './src/verifyLearnerConnectionEndpoint.js';
 import { handleJoinWithStudentCode, handleConfirmStudentJoin } from './src/studentJoin/studentJoinEndpoints.js';
 import { handleJoinClassroomByCode } from './src/classroomJoin/classroomJoinEndpoints.js';
+import { JOIN_CODE_TRUST_CUTOFF } from './src/classroomJoin/config.js';
 import { handleGetNotebookObligationsForLearnerRequest } from './src/getNotebookObligationsForLearnerEndpoint.js';
 import { handleGetClassroomRosterForLearnerRequest } from './src/getClassroomRosterForLearnerEndpoint.js';
 import { handleActivateLearnerConnectionRequest } from './src/activateLearnerConnectionEndpoint.js';
@@ -296,6 +297,12 @@ export const joinClassroomByCode = onRequest({ cors: false, invoker: 'public' },
       adminDb: getFirestore(),
       now: () => Date.now(),
       verifyIdToken: (idToken) => getAuth().verifyIdToken(idToken).then((decoded) => decoded.uid),
+      // Trust-cutoff remediation (see src/classroomJoin/config.js's own
+      // JOIN_CODE_TRUST_CUTOFF comment): deliberately still `null` —
+      // every redemption fails closed in production until a human
+      // finalizes the real cutoff as part of the (not yet authorized)
+      // forged-mapping-remediation rules deploy.
+      trustCutoff: JOIN_CODE_TRUST_CUTOFF,
     },
   });
   res.status(httpStatus).json(body);

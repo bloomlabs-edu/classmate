@@ -45,18 +45,66 @@
  * it only ever runs once, at creation.
  */
 import { FieldValue } from 'firebase-admin/firestore';
-import { JOIN_CODE_CREATOR_ROLES } from './config.js';
+import { JOIN_CODE_CREATOR_ROLES, JOIN_CODE_TRUST_CUTOFF } from './config.js';
+
+/** Duck-typed on `.toMillis()` rather than `instanceof Timestamp` — real Firestore Timestamps (both `snap.createTime` and a production-configured JOIN_CODE_TRUST_CUTOFF) satisfy this, and so can a lightweight test double, without this module needing to import a specific Timestamp class just to validate one. Fails closed (false) for null/undefined/wrong type/NaN — never throws. */
+function isValidTimestamp(value) {
+  return value != null && typeof value.toMillis === 'function' && Number.isFinite(value.toMillis());
+}
 
 /**
  * @returns {Promise<{classroomId: string, role: string} | null>} null
  * covers every invalid case uniformly (anti-oracle, matching this
  * flow's own endpoint-level convention) — missing code, missing
- * classroom, AND a creator who is no longer an authorized member are
- * all indistinguishable from "no such code" to the caller.
+ * classroom, a document older than the trust cutoff, AND a creator who
+ * is no longer an authorized member are all indistinguishable from "no
+ * such code" to the caller.
+ *
+ * @param {{trustCutoff?: import('firebase-admin/firestore').Timestamp | null}} [options]
+ * `trustCutoff` is injectable (same `deps`-style convention this
+ * codebase already uses elsewhere, e.g. `now` in
+ * classroomJoinEndpoints.js's own handler) so emulator tests can set an
+ * explicit, synthetic cutoff relative to a real Admin-SDK-seeded
+ * document's own real `createTime` — wall-clock timing tricks are
+ * neither needed nor reliable here. Defaults to the production
+ * constant, config.js's own JOIN_CODE_TRUST_CUTOFF.
  */
-export async function resolveJoinCodeAdmin(adminDb, code) {
+export async function resolveJoinCodeAdmin(adminDb, code, { trustCutoff = JOIN_CODE_TRUST_CUTOFF } = {}) {
   const snap = await adminDb.collection('joinCodes').doc(code).get();
   if (!snap.exists) return null;
+
+  // TRUST-CUTOFF REMEDIATION (found by independent, multi-round
+  // security review): `createdByUid` re-verification below proves "the
+  // document CLAIMS this uid created it" — but the CURRENTLY-LIVE
+  // `joinCodes/{code}` create rule (`allow create: if request.auth !=
+  // null`, see firestore.rules' own comment — the forged-mapping
+  // remediation's strict rule has not been deployed yet) lets ANY
+  // authenticated caller set `createdByUid` to ANY value they like,
+  // including a real teacher's own uid. A forger could spoof a real
+  // member's uid and the role re-check below would wrongly trust it.
+  // `createdByUid` only becomes cryptographically meaningful for
+  // documents created AFTER the strict rule actually goes live — so
+  // gate on Firestore's own SERVER-ASSIGNED `createTime` (never a
+  // document field, never client-settable, impossible to forge) FIRST,
+  // unconditionally, before ever looking at `createdByUid` at all.
+  //
+  // FAIL CLOSED, deliberately strict: an unset/null cutoff (see
+  // config.js's own JOIN_CODE_TRUST_CUTOFF — `null` until a real
+  // rules deploy happens, not yet authorized) means NOTHING can be
+  // trusted yet, so every redemption is rejected — this function
+  // cannot be accidentally "live" before a human deliberately
+  // finalizes the real cutoff. Equally fails closed if `createTime`
+  // itself is missing or not a valid Timestamp for any reason (should
+  // be structurally impossible for a real Firestore document, but
+  // never assumed).
+  if (!isValidTimestamp(trustCutoff) || !isValidTimestamp(snap.createTime)) return null;
+
+  // BOUNDARY DECISION: EXCLUSIVE. A document created in the exact same
+  // instant as the cutoff is treated as PRE-cutoff (rejected) — "when
+  // in doubt, reject" matches this function's fail-closed posture
+  // throughout. A document must be STRICTLY AFTER the cutoff, not
+  // merely at-or-after it, to be trusted.
+  if (snap.createTime.toMillis() <= trustCutoff.toMillis()) return null;
 
   const data = snap.data();
   const { classroomId, role } = data;
@@ -67,49 +115,32 @@ export async function resolveJoinCodeAdmin(adminDb, code) {
 
   const members = classroomSnap.data().members || {};
 
-  // BACKWARD COMPATIBILITY, REASONED THROUGH EXPLICITLY (not merely
-  // assumed safe): `createdByUid` did not exist before the forged-
-  // mapping remediation, so a mapping created before this fix deployed
-  // has no value to re-verify here at all. Two populations exist:
-  //   (a) legitimate mappings created through the real "Generate
-  //       Classroom ID"/"Copy Code" UI by a real authorized member —
-  //       the overwhelming, expected case for all existing production
-  //       data, since forging one required deliberately bypassing the
-  //       UI with a raw Firestore write even before this fix (the old
-  //       create rule was ALSO never membership-checked — this
-  //       specific escalation path predates this Cloud Function
-  //       entirely, see firestore.rules' own comment).
-  //   (b) a hypothetical already-forged mapping, if this exact gap was
-  //       ever actually exploited in production before this fix
-  //       shipped — something no code-level check can retroactively
-  //       detect or disprove; only a one-time manual Firestore data
-  //       audit by the project owner could rule this out, which is an
-  //       IAM/data-access action outside this fix's scope.
-  // GRANDFATHERED, not silently invalidated: a legacy mapping (no
-  // createdByUid) is trusted exactly as much as it always was — by the
-  // rules-layer create check alone, which is now itself the much
-  // stronger, membership-verified gate going forward for every NEW
-  // mapping. This does not retroactively validate (a) vs (b) above —
-  // documented here plainly rather than overclaiming a guarantee this
-  // function cannot actually make.
+  // UNCONDITIONAL as of the trust-cutoff remediation — the former
+  // field-absence "legacy trust" branch is REMOVED entirely. Every
+  // document that survives the cutoff check above was necessarily
+  // created under the NEW, strict create rule (which requires
+  // `createdByUid`), so there is no longer any legitimate case where
+  // `createdByUid` is genuinely absent AND the document is trustworthy
+  // — an absent field past the cutoff is itself now a rejection
+  // signal, not a grandfathering signal. (Genuinely pre-cutoff
+  // documents, including legitimate ones predating this entire
+  // feature, are already rejected above by the cutoff check alone,
+  // regardless of what this field does or doesn't contain — see
+  // config.js's own comment for why that one-time compatibility
+  // question is a separate, out-of-scope data-audit concern, not
+  // something this function can resolve.)
   //
-  // EDGE CASE FIX (found by independent security review of the fix
-  // above): this MUST be an existence check on the field key itself
-  // (`'createdByUid' in data`), never a truthiness check on its value
-  // (`if (createdByUid)`). A truthiness check treats a FORGED mapping
-  // containing `createdByUid: ""` or `createdByUid: null` as if the
-  // field were genuinely absent — both are falsy — silently granting
-  // it the legacy-trust path and defeating the whole point of this
-  // re-verification. A present-but-invalid value (empty string, null,
-  // a number, any non-string) must be rejected outright, NEVER treated
-  // as "absent" — only a field that is truly missing from the document
-  // may take the legacy path.
-  if (Object.prototype.hasOwnProperty.call(data, 'createdByUid')) {
-    const creatorUid = data.createdByUid;
-    if (typeof creatorUid !== 'string' || creatorUid.length === 0) return null;
-    const creatorRole = members[creatorUid]?.role;
-    if (!JOIN_CODE_CREATOR_ROLES.includes(creatorRole)) return null;
-  }
+  // Still an existence check on the field key, never a truthiness
+  // check on its value (`'createdByUid' in data`, not `if
+  // (createdByUid)`) — see this function's own prior fix for why: a
+  // present-but-invalid value (empty string, null, a number, any
+  // non-string) must be rejected outright, never mistaken for
+  // "absent."
+  if (!Object.prototype.hasOwnProperty.call(data, 'createdByUid')) return null;
+  const creatorUid = data.createdByUid;
+  if (typeof creatorUid !== 'string' || creatorUid.length === 0) return null;
+  const creatorRole = members[creatorUid]?.role;
+  if (!JOIN_CODE_CREATOR_ROLES.includes(creatorRole)) return null;
 
   // A code mapping created before Program Manager join codes existed
   // has no stored `role` at all — defaults to 'teacher', the only role

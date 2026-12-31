@@ -86,7 +86,7 @@ export async function handleJoinClassroomByCode({ authorizationHeader, body, dep
     return { httpStatus: 400, body: INVALID_REQUEST };
   }
 
-  const resolved = await resolveJoinCodeAdmin(deps.adminDb, normalizeCode(code));
+  const resolved = await resolveJoinCodeAdmin(deps.adminDb, normalizeCode(code), { trustCutoff: deps.trustCutoff });
   if (!resolved) return { httpStatus: 200, body: INVALID_OR_EXPIRED };
 
   const { classroomId, role } = resolved;

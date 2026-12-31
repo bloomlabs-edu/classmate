@@ -63,3 +63,42 @@ export const JOIN_CODE_CREATOR_ROLES = Object.freeze(['owner', 'teacher', 'progr
 
 /** Matches utils/idGenerator.js's own JOIN_CODE_LENGTH — kept as a separate literal here (not imported), same reasoning as functions/src/studentJoin/config.js's own STUDENT_JOIN_CODE_LENGTH: that module is client-only. */
 export const JOIN_CODE_LENGTH = 6;
+
+/**
+ * JOIN_CODE_TRUST_CUTOFF — closes a gap `createdByUid` re-verification
+ * alone cannot: that field only proves "a document claims this uid
+ * created it," which the OLD, still-currently-live permissive
+ * `joinCodes/{code}` create rule (`allow create: if request.auth !=
+ * null`, no membership check at all) let ANY authenticated caller set
+ * to ANY value, including a real teacher's own uid — a forger could
+ * spoof a real member's uid as `createdByUid` and
+ * resolveJoinCodeAdmin()'s own role re-check would wrongly trust it.
+ * `createdByUid` is cryptographically meaningful ONLY for documents
+ * created under the NEW, strict create rule (PR #37's forged-mapping
+ * remediation) — which has not been deployed yet.
+ *
+ * The fix: gate every redemption on Firestore's own SERVER-ASSIGNED
+ * `DocumentSnapshot.createTime` (confirmed via the installed
+ * `@google-cloud/firestore` type definitions: `readonly createTime?:
+ * Timestamp` — "The time the document was created" — never a document
+ * FIELD, never client-settable, impossible to forge/backdate). Any
+ * document created before this cutoff is rejected unconditionally,
+ * regardless of what `createdByUid` claims — only documents created
+ * AFTER the new strict rules actually went live can possibly have been
+ * subject to them.
+ *
+ * DELIBERATELY `null` — A PLACEHOLDER, NOT A REAL CUTOFF. This must be
+ * replaced with the real Firestore Timestamp of the moment the
+ * forged-mapping-remediation `firestore.rules` deploy actually goes
+ * live in production — a value that does not exist yet, because that
+ * deploy has not been authorized. See resolveJoinCodeAdmin()'s own
+ * fail-closed handling: while this stays `null`, EVERY redemption is
+ * rejected, by design — this feature does not function at all in
+ * production until a human deliberately finalizes this value as part
+ * of (and no earlier than) the actual rules deploy. DO NOT set this to
+ * a guessed, approximate, or "close enough" timestamp — an early guess
+ * would let pre-remediation forged documents slip through; this value
+ * has exactly one correct answer, and it isn't knowable before the
+ * deploy it describes has actually happened.
+ */
+export const JOIN_CODE_TRUST_CUTOFF = null;
