@@ -618,9 +618,10 @@ async function handleNewClassroom() {
 
 function handleJoinClassroom() {
   openJoinClassroomModal({
-    onJoin: (code, { onSuccess, onError }) => {
+    onJoin: async (code, { onSuccess, onError }) => {
+      const idToken = await authService.getIdToken();
       workspaceService
-        .joinClassroomByCode(code, currentUser.uid, currentUser.displayName)
+        .joinClassroomByCode(code, currentUser.uid, currentUser.displayName, idToken)
         .then((result) => {
           if (!result.success) {
             onError(

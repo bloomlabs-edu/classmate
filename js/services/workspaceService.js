@@ -39,6 +39,7 @@ import { createSaveStateMachine } from './classroomSaveStateMachine.js';
 import * as studentJoinService from './studentJoinService.js';
 import * as studentAuthService from './studentAuthService.js';
 import * as studentDeviceService from './studentDeviceService.js';
+import * as classroomJoinByCodeService from './classroomJoinByCodeService.js';
 
 /**
  * The four fields now being migrated to the Admin-SDK-only
@@ -754,53 +755,58 @@ const JOIN_ROLE_COPY = {
 /**
  * The "Join a Classroom" action a co-teacher OR a Program Manager uses,
  * from their own account, instead of an email-based invite (this app
- * has no way to look up another account by email). Resolves the code
- * to a classroom AND the role that specific code grants (see
- * repositories/classroomRepository.js's own createJoinCodeMapping()/
- * resolveJoinCode() doc comments — the role was baked in when the code
- * was generated, never chosen here by the person redeeming it), then
- * adds the caller as a member with that role via a narrow, additive-only
- * write — see firestoreClassroomRepository.js's addSelfAsMember() for
- * why that shape matters for the security rule it needs.
+ * has no way to look up another account by email).
  *
- * A code mapping created before Program Manager join codes existed has
- * no stored `role` at all — defaults to TEACHER, the only role the
- * co-teacher code has ever granted, so no pre-existing code's behavior
- * changes. Any resolved role outside SELF_JOINABLE_ROLES (which should
- * be structurally impossible, since only this file's own two invite
- * tiles ever call createJoinCodeMapping()) is rejected defensively
- * rather than trusted — the Firestore rule enforces the same allowlist
- * independently either way (see firestore.rules' own isSelfOnlyJoin()).
+ * JOINCODES ENUMERATION REMEDIATION: code resolution AND the actual
+ * membership write both now happen server-side, atomically, inside the
+ * rate-limited `joinClassroomByCode` Cloud Function (see
+ * services/classroomJoinByCodeService.js and
+ * functions/src/classroomJoin/classroomJoinEndpoints.js's own header
+ * comment for the full design and the vulnerability this closes). This
+ * function used to call repository.resolveJoinCode() (a direct client
+ * Firestore read of joinCodes/{code}) followed by
+ * repository.addSelfAsMember() (a direct client `update()` on
+ * classrooms/{classroomId}, gated only by firestore.rules' own former
+ * isSelfOnlyJoin() — which never verified a valid code had actually
+ * been read, making a bare, guessed/enumerated classroomId already
+ * sufficient). Both are now `allow read/update: if false` at the rules
+ * layer — see firestore.rules' own joinCodes/{code} comment — so those
+ * two repository methods are unreachable from this app and intentionally
+ * left uncalled here rather than removed from the repository interface.
  *
  * The newly-joined classroom does not need to be added to local state
- * here: addSelfAsMember() writes to this uid's own classroomRefs,
- * which the existing subscribeToClassroomRefs() listener (see
- * initForUser() above) already reacts to — the same mechanism that
- * already makes a newly-created classroom appear on Home.
+ * here: the Cloud Function's own addSelfAsMemberAdmin() writes to this
+ * uid's own classroomRefs, which the existing
+ * subscribeToClassroomRefs() listener (see initForUser() above) already
+ * reacts to — the same mechanism that already makes a newly-created
+ * classroom appear on Home.
+ *
+ * `idToken` is supplied by the caller (see main.js's own
+ * handleJoinClassroom(), which fetches it via authService.getIdToken()
+ * immediately before calling this) rather than fetched by this module
+ * itself — this file has never imported authService.js, matching the
+ * same call-site-fetches-the-token convention
+ * ui/views/ConnectLearningHubView.js already establishes for
+ * activateLearnerConnection(), and deliberately avoids pulling
+ * authService.js's full Firebase Auth SDK dependency chain into every
+ * caller of this already widely-imported service module.
  */
-export async function joinClassroomByCode(code, uid, displayName) {
+export async function joinClassroomByCode(code, uid, displayName, idToken) {
   const normalizedCode = code.trim().toUpperCase();
   if (!normalizedCode) {
     return { success: false, reason: 'empty' };
   }
 
-  const mapping = await repository.resolveJoinCode(normalizedCode);
-  if (!mapping) {
-    return { success: false, reason: 'not_found' };
-  }
-
-  const { classroomId } = mapping;
-  const role = mapping.role || MEMBER_ROLES.TEACHER;
-  if (!SELF_JOINABLE_ROLES.includes(role)) {
-    return { success: false, reason: 'not_found' };
-  }
-  const copy = JOIN_ROLE_COPY[role];
-
-  await repository.addSelfAsMember(classroomId, uid, {
-    role,
-    displayName: displayName || 'Teacher',
-    joinedAt: new Date().toISOString(),
+  const result = await classroomJoinByCodeService.joinClassroomByCode(idToken, {
+    code: normalizedCode,
+    displayName,
   });
+  if (!result.ok) {
+    return { success: false, reason: result.reason };
+  }
+
+  const { classroomId, role } = result;
+  const copy = JOIN_ROLE_COPY[role];
 
   // Fire-and-forget, matching this file's own established convention
   // for exactly this kind of non-critical side effect (see
@@ -808,10 +814,10 @@ export async function joinClassroomByCode(code, uid, displayName) {
   // publishNotification() itself never throws (see
   // notificationService.js's own header comment), so a failure here
   // can never turn an already-successful join into a reported failure.
-  // Called only after addSelfAsMember() above has actually committed,
-  // so this uid is already present in memberUids by the time
-  // firestore.rules evaluates this create — see that rule's own
-  // comment on this collection.
+  // Called only after the Cloud Function above has actually committed
+  // the membership write, so this uid is already present in
+  // memberUids by the time firestore.rules evaluates this create — see
+  // that rule's own comment on this collection.
   notificationService.publishNotification(classroomId, {
     type: 'member_joined',
     category: NOTIFICATION_CATEGORIES.CLASSROOM,

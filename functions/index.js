@@ -51,6 +51,7 @@ import {
 } from './src/deviceSignIn/deviceSignInEndpoints.js';
 import { handleVerifyLearnerConnectionRequest } from './src/verifyLearnerConnectionEndpoint.js';
 import { handleJoinWithStudentCode, handleConfirmStudentJoin } from './src/studentJoin/studentJoinEndpoints.js';
+import { handleJoinClassroomByCode } from './src/classroomJoin/classroomJoinEndpoints.js';
 import { handleGetNotebookObligationsForLearnerRequest } from './src/getNotebookObligationsForLearnerEndpoint.js';
 import { handleGetClassroomRosterForLearnerRequest } from './src/getClassroomRosterForLearnerEndpoint.js';
 import { handleActivateLearnerConnectionRequest } from './src/activateLearnerConnectionEndpoint.js';
@@ -260,6 +261,35 @@ export const confirmStudentJoin = onRequest({ cors: false, invoker: 'public' }, 
   if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'method_not_allowed' });
 
   const { httpStatus, body } = await handleConfirmStudentJoin({
+    authorizationHeader: req.get('Authorization'),
+    body: await readJsonBody(req),
+    deps: {
+      adminDb: getFirestore(),
+      now: () => Date.now(),
+      verifyIdToken: (idToken) => getAuth().verifyIdToken(idToken).then((decoded) => decoded.uid),
+    },
+  });
+  res.status(httpStatus).json(body);
+});
+
+// -----------------------------------------------------------------------
+// Classroom Join by Code (joinCodes enumeration remediation) — replaces
+// the former direct client read of `joinCodes/{code}` (now `allow
+// read: if false`) plus a raw client `update()` on `classrooms/{id}`
+// gated only by firestore.rules' own isSelfOnlyJoin() (now removed) —
+// see src/classroomJoin/classroomJoinEndpoints.js's own header comment
+// for the full vulnerability this closes. Requires the caller's own
+// Firebase ID token (this app's teacher accounts are never anonymous,
+// unlike the fresh student device in Student Join above); uid-rate-
+// limited, same shape as confirmStudentJoin above.
+// -----------------------------------------------------------------------
+
+export const joinClassroomByCode = onRequest({ cors: false, invoker: 'public' }, async (req, res) => {
+  applyCorsIfAllowed(req, res);
+  if (req.method === 'OPTIONS') return sendCorsPreflight(req, res, { methods: 'POST' });
+  if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'method_not_allowed' });
+
+  const { httpStatus, body } = await handleJoinClassroomByCode({
     authorizationHeader: req.get('Authorization'),
     body: await readJsonBody(req),
     deps: {

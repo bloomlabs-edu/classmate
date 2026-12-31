@@ -2,19 +2,28 @@
  * tests/rules/joinCodesReadSecurity.rules.test.js
  *
  * Real Firestore Rules Emulator tests for the joinCodes/studentJoinCodes
- * security audit (TASK 2 — see firestore.rules' own comments on both
- * `match /joinCodes/{code}` and `match /studentJoinCodes/{code}` for the
- * full write-up this file proves). Two findings, proven here rather
- * than merely asserted:
+ * security audit (TASK 2) AND its later follow-up, the joinCodes
+ * enumeration remediation (see firestore.rules' own comments on both
+ * `match /joinCodes/{code}` and `match /studentJoinCodes/{code}`, and
+ * on classrooms/{classroomId}'s own `update` rule, for the full
+ * write-up this file proves). Findings, proven here rather than merely
+ * asserted:
  *
- *   1. joinCodes/{code} — AUDITED, NOT CHANGED. Reading it only ever
- *      reveals {classroomId, role}, and isSelfOnlyJoin() (the real
- *      co-teacher escalation gate on classrooms/{classroomId}'s own
- *      `update` rule) does NOT independently re-verify that the caller
- *      ever read a valid code at all — knowing classroomId is already
- *      sufficient. This is this feature's own original, documented
- *      design (classroomId is the real capability; the code is a
- *      human-shareable alias for it), not a new gap.
+ *   1. joinCodes/{code} — FIXED (joinCodes enumeration remediation).
+ *      Reading it only ever revealed {classroomId, role}, but the
+ *      former isSelfOnlyJoin() (the co-teacher escalation gate on
+ *      classrooms/{classroomId}'s own `update` rule) did NOT
+ *      independently re-verify that the caller ever read a valid code
+ *      at all — knowing/guessing classroomId was already sufficient,
+ *      with no rate limit on how many codes could be tried. Both the
+ *      direct read and the direct self-join write are now fully closed
+ *      at the rules layer (`allow read: if false`; isSelfOnlyJoin()
+ *      removed from the update rule entirely); the equivalent
+ *      capability exists ONLY behind the rate-limited, code-verifying
+ *      `joinClassroomByCode` Cloud Function now — see
+ *      tests/functions/classroomJoin/classroomJoinEndpoints.emulator.test.js
+ *      for that function's own coverage, including the same
+ *      enumeration-and-escalation scenario proven failing here.
  *   2. studentJoinCodes/{code} — TIGHTENED from `allow read: if true`
  *      to `if false`. Proven dead client-side (no live caller anywhere
  *      in js/) by the two tests below showing every legitimate flow is
@@ -98,29 +107,32 @@ async function withAdminSdk(fn) {
 // Finding 1: joinCodes/{code} — audited, intentionally NOT changed.
 // --------------------------------------------------------------------
 
-describe('joinCodes/{code} — audit findings, proven directly', () => {
-  test('the stored document contains ONLY classroomId and role — never classroom content, never a secret', async () => {
+describe('joinCodes/{code} — fixed: read fully denied, self-join fully denied client-side', () => {
+  test('the stored document contains ONLY classroomId and role — never classroom content, never a secret (unchanged by this fix, still true via the Admin SDK)', async () => {
     const snap = await withAdminSdk((db) => getDoc(doc(db, 'joinCodes', 'JOINCO')));
     const keys = Object.keys(snap.data()).sort();
     assert.deepEqual(keys, ['classroomId', 'role']);
   });
 
-  test('any signed-in user can read it, regardless of classroom membership — by design, same as today', async () => {
-    await assertSucceeds(getDoc(doc(asSignedIn(RANDOM_SIGNED_IN_STRANGER), 'joinCodes', 'JOINCO')));
+  test('FIXED: a signed-in user can no longer read it directly — formerly `allow read: if request.auth != null`, now `if false`, same posture as studentJoinCodes', async () => {
+    await assertFails(getDoc(doc(asSignedIn(RANDOM_SIGNED_IN_STRANGER), 'joinCodes', 'JOINCO')));
   });
 
-  test('an unauthenticated caller cannot read it (the one restriction this collection does enforce)', async () => {
+  test('an unauthenticated caller cannot read it either (unaffected by this fix — it was already denied)', async () => {
     await assertFails(getDoc(doc(asAnon(), 'joinCodes', 'JOINCO')));
   });
 
-  test('THE REAL FINDING: isSelfOnlyJoin() grants co-teacher self-join to anyone who merely knows the classroomId — it never independently checks that a valid join code was ever read at all', async () => {
+  test('the co-teacher join path (joinClassroomByCode, Admin SDK) is unaffected by the read denial above — Admin SDK access bypasses rules entirely, exactly like the student join path below', async () => {
+    const snap = await withAdminSdk((db) => getDoc(doc(db, 'joinCodes', 'JOINCO')));
+    assert.equal(snap.data().classroomId, CLASSROOM_A);
+  });
+
+  test('FIXED (formerly "THE REAL FINDING"): a non-member can no longer self-join by merely knowing/guessing the classroomId — isSelfOnlyJoin() has been removed from the classrooms `update` rule entirely, so this exact write (which used to succeed, with no joinCodes read at all) now fails unconditionally', async () => {
     // Deliberately never reads joinCodes/{code} in this test at all —
-    // the stranger already "knows" CLASSROOM_A's id (exactly as they
-    // would after reading the join code once, but that read is not
-    // exercised here, proving it is not what the database-level rule
-    // actually depends on).
+    // proving the write is now rejected on its own, not merely because
+    // this particular caller lacks a code.
     const db = asSignedIn(CO_TEACHER);
-    await assertSucceeds(
+    await assertFails(
       setDoc(
         doc(db, 'classrooms', CLASSROOM_A),
         {
@@ -132,7 +144,7 @@ describe('joinCodes/{code} — audit findings, proven directly', () => {
     );
   });
 
-  test('confirms the above is not merely "any update succeeds" — a non-member who claims a disallowed role (e.g. owner) is still rejected by isSelfOnlyJoin()\'s own allowlist, independent of the join-code question', async () => {
+  test('FIXED: this is not narrower than before — a non-member claiming a disallowed role (e.g. owner) was already rejected pre-fix, and remains rejected now for the same reason (no direct self-join path exists at all any more)', async () => {
     const db = asSignedIn(RANDOM_SIGNED_IN_STRANGER);
     await assertFails(
       setDoc(
@@ -143,6 +155,12 @@ describe('joinCodes/{code} — audit findings, proven directly', () => {
         },
         { merge: true }
       )
+    );
+  });
+
+  test('an EXISTING member may still update the classroom document (the other, unaffected `update` disjunct) — e.g. the owner editing settings', async () => {
+    await assertSucceeds(
+      setDoc(doc(asSignedIn(TEACHER_A), 'classrooms', CLASSROOM_A), { settings: { theme: 'dark' } }, { merge: true })
     );
   });
 });
@@ -160,8 +178,8 @@ describe('studentJoinCodes/{code} — tightened read rule, proven inert for ever
     await assertFails(getDoc(doc(asSignedIn(RANDOM_SIGNED_IN_STRANGER), 'studentJoinCodes', 'STU123')));
   });
 
-  test('the co-teacher join path (a completely different collection, joinCodes) is unaffected by this change', async () => {
-    await assertSucceeds(getDoc(doc(asSignedIn(CO_TEACHER), 'joinCodes', 'JOINCO')));
+  test('the co-teacher join path (a completely different collection, joinCodes — now ALSO `if false`, see the joinCodes enumeration remediation above) is unaffected by THIS tightening either way: both collections deny direct client reads via the Admin-SDK-only Cloud Functions path now', async () => {
+    await assertFails(getDoc(doc(asSignedIn(CO_TEACHER), 'joinCodes', 'JOINCO')));
   });
 
   test('the student join path (joinWithStudentCode / confirmStudentJoin, Admin SDK) is unaffected — Admin SDK access bypasses rules entirely, with or without this tightening', async () => {
