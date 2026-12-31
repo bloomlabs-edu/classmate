@@ -119,3 +119,51 @@ test('createStudentJoinCodeMapping (first-generation path, unchanged) still logs
 
   assert.equal(errorMock.mock.calls.length, 1);
 });
+
+// --------------------------------------------------------------------
+// REGRESSION (confirmed bug, found by independent review of PR #37's
+// forged-mapping remediation): createClassroom()'s own call site
+// (services/workspaceService.js, inside createClassroom()) used to
+// call createJoinCodeMapping(code, classroomId, role) with only 3
+// arguments — omitting the 4th, createdByUid, which
+// firestore.rules' own joinCodes/{code} create rule now REQUIRES
+// (createdByUid == request.auth.uid). The write would be silently
+// denied by the rule and swallowed by createJoinCodeMapping()'s own
+// .catch(console.error) — net effect: a freshly created classroom's
+// co-teacher join code had no working mapping until a teacher happened
+// to visit Settings and trigger the self-heal repair path (see the
+// repairJoinCodeMapping tests above). Fixed by passing `owner.uid` —
+// this test proves the real argument value, not just that a 4th
+// argument is merely present (asserting "truthy" would not have caught
+// a value like a stray placeholder string).
+// --------------------------------------------------------------------
+
+test('createClassroom() passes the REAL owner uid as createdByUid to createJoinCodeMapping() — regression for the confirmed createdByUid-omission bug', async (t) => {
+  const joinCodeMappingMock = t.mock.method(repository, 'createJoinCodeMapping', () => Promise.resolve());
+  t.mock.method(repository, 'createStudentJoinCodeMapping', () => Promise.resolve());
+  t.mock.method(repository, 'createClassroomWithOwner', () => Promise.resolve());
+  const errorMock = t.mock.method(console, 'error', () => {});
+
+  const owner = { uid: 'real-owner-uid-regression-check', displayName: 'Regression Owner' };
+  const classroom = workspaceService.createClassroom({ schoolName: 'Test School', gradeSection: 'Grade 5 - A' }, owner);
+  await flushMicrotasks();
+
+  assert.equal(joinCodeMappingMock.mock.calls.length, 1, 'createJoinCodeMapping must be called exactly once by createClassroom()');
+  const call = joinCodeMappingMock.mock.calls[0].arguments;
+  assert.equal(call.length, 4, 'all four arguments must be supplied — the bug was a silently-omitted 4th argument');
+  assert.equal(call[0], classroom.classroomJoinCode);
+  assert.equal(call[1], classroom.id);
+  assert.equal(call[2], 'teacher');
+  // Strict equality against the real owner uid used in this test's own
+  // setup — not merely "truthy" (which the bug's own 3-argument call
+  // would still have satisfied for the first three positions; this is
+  // specifically checking the 4th position holds the REAL creator,
+  // not a placeholder, not undefined-coerced-to-a-default, not
+  // anyone else's uid).
+  assert.equal(call[3], owner.uid, 'the 4th argument (createdByUid) must be the REAL creating owner\'s own uid');
+
+  // No error should have been logged — a correctly-shaped call (all
+  // repository methods mocked to resolve successfully here) must not
+  // trip the "unexpected failure" logging path at all.
+  assert.equal(errorMock.mock.calls.length, 0);
+});

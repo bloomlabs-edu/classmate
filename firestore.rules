@@ -52,6 +52,17 @@
 // "Join a Classroom" (co-teacher self-service, via a shared code)
 // ---------------------------------------------------------------------
 //
+// PARTIALLY SUPERSEDED (joinCodes enumeration remediation — see
+// `match /joinCodes/{code}` below and classrooms' own `update` rule):
+// point 2 just below describes a direct-client self-join path that no
+// longer exists — that capability now lives entirely behind the
+// rate-limited, code-verifying `joinClassroomByCode` Cloud Function
+// (functions/src/classroomJoin/). Point 1 (the joinCodes/{code}
+// collection itself) is unchanged in shape, only its read rule
+// tightened (see that match block's own current comment). Left
+// otherwise unedited below as the historical record of the original
+// design this fix builds on.
+//
 // PROPOSED — added alongside the client code that needs it
 // (repositories/firestoreClassroomRepository.js's createJoinCodeMapping/
 // getClassroomIdByJoinCode/addSelfAsTeacher), but not yet verified
@@ -85,7 +96,8 @@
 //      still has every field identical to before except their own
 //      uid being added to `memberUids` and `members`, AND the role they
 //      claim for themselves is on an explicit allowlist (`teacher` or
-//      `program_manager` — see isSelfOnlyJoin()'s own comment below;
+//      `program_manager` — see the now-removed isSelfOnlyJoin()'s own
+//      former comment, further below, for the full history;
 //      this allowlist check was added as part of Programme Manager
 //      Weekly Plan Review's join-code work and closes a real,
 //      pre-existing gap: earlier, nothing stopped a self-join from
@@ -187,10 +199,25 @@ service cloud.firestore {
         request.auth.uid == request.resource.data.ownerUid &&
         request.auth.uid in request.resource.data.memberUids;
 
-      allow update: if request.auth != null && (
-        request.auth.uid in resource.data.memberUids ||
-        isSelfOnlyJoin(request, resource)
-      );
+      // FIXED (joinCodes enumeration remediation — see this match
+      // block's own joinCodes/{code} comment below, and
+      // functions/src/classroomJoin/classroomJoinEndpoints.js): this
+      // rule previously also allowed a non-member to add themselves via
+      // isSelfOnlyJoin(), a client-reachable path that never verified
+      // the caller had actually read a valid join code — a bare,
+      // guessed/enumerated classroomId was already sufficient. That
+      // disjunct is removed entirely; a non-member can no longer gain
+      // membership through any direct client write, full stop. The
+      // equivalent capability now exists ONLY behind the rate-limited,
+      // code-verifying `joinClassroomByCode` Cloud Function, which
+      // performs this exact write via the Admin SDK (not subject to
+      // this rule at all) after confirming a real code server-side. See
+      // tests/rules/joinCodesReadSecurity.rules.test.js for the
+      // regression proof this client path is now closed, and
+      // tests/functions/classroomJoin/classroomJoinEndpoints.emulator.test.js
+      // for the new function's own coverage.
+      allow update: if request.auth != null &&
+        request.auth.uid in resource.data.memberUids;
 
       allow delete: if request.auth != null &&
         request.auth.uid == resource.data.ownerUid;
@@ -241,61 +268,114 @@ service cloud.firestore {
     }
 
     match /joinCodes/{code} {
-      // AUDITED, NOT CHANGED (joinCodes/studentJoinCodes security
-      // audit) — findings, with evidence, so this isn't re-litigated
-      // speculatively later:
+      // FIXED (joinCodes enumeration remediation — see
+      // docs/architecture/CLASSROOM_READ_SECURITY_REMEDIATION.md's
+      // sibling finding for studentJoinCodes below, and
+      // functions/src/classroomJoin/ for the new Cloud Function this
+      // mirrors). Prior finding, now closed:
       //
-      //   1. Reading this document only ever reveals `{classroomId,
-      //      role}` — never classroom content (verified: every writer
-      //      is repositories/firestoreClassroomRepository.js's own
-      //      createJoinCodeMapping(), which stores exactly those two
-      //      fields, nothing else). The only thing a reader gains is
-      //      "I now know this classroomId."
-      //   2. isSelfOnlyJoin() (this file's own function, used by
-      //      classrooms/{classroomId}'s `update` rule below) does NOT
-      //      independently re-verify that the caller ever possessed a
-      //      valid code at all — it only checks the SHAPE of the write
-      //      itself (additive, self-uid-only, role in an allowlist).
-      //      So knowing a classroomId is already sufficient to pass
-      //      isSelfOnlyJoin(), with or without ever reading this
-      //      collection — proven directly in
-      //      tests/rules/joinCodesReadSecurity.rules.test.js by
-      //      calling addSelfAsMember()'s own update shape with NO
-      //      joinCodes read at all in that test's own history, and it
-      //      still succeeds.
-      //   3. This is this feature's own ORIGINAL, documented design
-      //      (see this file's "Join a Classroom" header comment
-      //      above), not a gap newly discovered here: classroomId
-      //      itself (a crypto.randomUUID(), ~122 bits of entropy —
-      //      utils/idGenerator.js's own generateId()) is the real
-      //      capability token; the 6-character join code
-      //      (~30 bits — utils/idGenerator.js's own generateJoinCode())
-      //      is only a human-shareable ALIAS for it, deliberately, so
-      //      a co-teacher can type/read it aloud. `request.auth !=
-      //      null` (never unauthenticated, unlike studentJoinCodes
-      //      below) is the one defense this collection's read rule
-      //      adds against anonymous enumeration.
+      //   Reading this document only ever revealed `{classroomId,
+      //   role}` — never classroom content — but the one thing a
+      //   reader gained, "I now know this classroomId," used to be
+      //   sufficient on its own to self-join as a co-teacher, because
+      //   this file's former isSelfOnlyJoin() (used by
+      //   classrooms/{classroomId}'s `update` rule) never
+      //   independently re-verified that the caller had actually read
+      //   a valid code. A signed-in attacker (trivial to become — this
+      //   app has no sign-up gate of its own) could enumerate this
+      //   collection's own ~30-bit code space directly (no per-caller
+      //   rate limit existed at the Firestore rules layer), discover a
+      //   real classroomId, and self-join — proven, not merely
+      //   asserted, by the demonstration this fix is based on.
       //
-      // REMAINING RISK, FLAGGED FOR HUMAN REVIEW, NOT FIXED HERE: a
-      // signed-in attacker (trivial to become — this app has no
-      // sign-up gate of its own) could enumerate this collection's own
-      // ~30-bit code space directly (no per-caller rate limit exists
-      // at the Firestore rules layer, and none is enforced server-side
-      // for this collection today), eventually discovering a real
-      // classroomId and self-joining as a co-teacher. This file's own
-      // studentJoinCodes block below already identifies this EXACT
-      // entropy-insufficiency problem for the student-facing code and
-      // solves it by moving resolution behind a rate-limited Cloud
-      // Function (functions/src/studentJoin/) — the same fix was never
-      // applied here. Not implemented in this pass (a co-teacher join
-      // still legitimately depends on a direct client read today,
-      // unlike the already-superseded studentJoinCodes case below) —
-      // this needs an explicit product/architecture decision (e.g. a
-      // rate-limited resolution endpoint mirroring studentJoinCodes',
-      // or a longer code, or short code expiry) before being changed,
-      // not a speculative rule edit.
-      allow read: if request.auth != null;
-      allow create: if request.auth != null;
+      // FIX, mirroring studentJoinCodes' own already-proven pattern
+      // exactly: resolution AND the membership write both moved behind
+      // a single rate-limited, ID-token-verified Cloud Function
+      // (joinClassroomByCode — see functions/src/classroomJoin/
+      // classroomJoinEndpoints.js's own header comment for why one
+      // endpoint must do both rather than just resolving). This
+      // collection's direct client read is now fully closed
+      // (`allow read: if false`), identical to studentJoinCodes below,
+      // and the classrooms `update` rule's isSelfOnlyJoin() disjunct
+      // has been removed entirely — see that rule's own comment.
+      // See tests/rules/joinCodesReadSecurity.rules.test.js for the
+      // regression proof (the former "THE REAL FINDING" test now
+      // asserts failure), and
+      // tests/functions/classroomJoin/classroomJoinEndpoints.emulator.test.js
+      // for the new function's own coverage (legitimate join, invalid
+      // code, unauthenticated, rate limiting, enumeration attempts,
+      // and bare-classroomId self-join all exercised directly).
+      //
+      // CRITICAL FOLLOW-UP FIX (forged-mapping vulnerability — found by
+      // independent security review of the above fix, confirmed by a
+      // real emulator attack test before this rule existed): this
+      // match block's `create` rule used to be `allow create: if
+      // request.auth != null` — ANY signed-in caller, with NO
+      // membership/ownership check at all, reasoned at the time to be
+      // "never the vulnerable path" because the OLD client-side
+      // resolution (resolveJoinCode() + addSelfAsMember(), both now
+      // removed) was itself still gated by isSelfOnlyJoin()'s role
+      // allowlist. That reasoning broke the moment
+      // functions/src/classroomJoin/classroomJoinRepository.js's
+      // resolveJoinCodeAdmin() started trusting this collection's bare
+      // existence with zero provenance check: a student (or any
+      // authenticated non-member) who merely knows a classroomId —
+      // NOT a secret; functions/src/getClassroomRosterForLearnerEndpoint.js
+      // returns it directly to students — could write their own
+      // joinCodes/{forgedCode} naming that classroomId and `role:
+      // 'teacher'`, then redeem it through the real
+      // joinClassroomByCode endpoint for persisted teacher membership.
+      // Proven end-to-end against the real rules + real handler before
+      // this fix.
+      //
+      // FIXED: `create` now requires the caller to ALREADY be an
+      // authorized member of the TARGET classroom — exactly the
+      // classroom named in the document being created, read via get()
+      // so a caller can't claim membership in some OTHER classroom and
+      // create a mapping for this one. "Authorized" here means OWNER,
+      // TEACHER, or PROGRAM_MANAGER (see JOIN_CODE_CREATOR_ROLES'
+      // own reasoning below) — never VIEWER (zero permissions, by
+      // design, see config/memberRoles.js's own header comment — a
+      // read-only role has no business inviting anyone), and never
+      // STUDENT/PARENT/HEAD_MASTER (config/memberRoles.js's own header
+      // comment: these are reserved, provider-agnostic PLACEHOLDERS —
+      // no code path anywhere in this app has ever assigned any of them
+      // to a real uid in `members`/`memberUids`; a real student's only
+      // relationship to a classroom is via `teams[].students[]` +
+      // `studentSessionLinks`, a completely separate mechanism that
+      // never touches `memberUids` at all — so "a student member" does
+      // not exist today, and this rule does not need to special-case
+      // it). The role the NEW mapping itself may grant is also now
+      // validated server-side, in the rule itself, not just by the
+      // Cloud Function at redemption time (defense in depth,
+      // JOIN_CODE_GRANTABLE_ROLES below) — unchanged from
+      // js/services/workspaceService.js's own SELF_JOINABLE_ROLES,
+      // kept in sync with that list.
+      //
+      // `createdByUid` is now a required field (new documents only —
+      // see resolveJoinCodeAdmin()'s own comment for how existing,
+      // pre-this-fix documents without it are handled), locked to the
+      // real caller's own uid so it can never be spoofed to attribute
+      // a mapping to someone else. This exists so the Cloud Function
+      // can independently re-verify, AT REDEMPTION TIME (not just at
+      // creation time), that the creator is STILL an authorized member
+      // — closing the gap where a mapping created by a real teacher
+      // keeps working forever even after that teacher is removed.
+      //
+      // `request.resource.data.keys().hasOnly([...])` locks the
+      // document to EXACTLY these three fields — no extra field can be
+      // smuggled in by a crafted client write, matching this file's own
+      // established paranoid style elsewhere (e.g. the classrooms
+      // `update` rule's own `diff().affectedKeys().hasOnly([...])`
+      // checks).
+      allow read: if false;
+      allow create: if request.auth != null &&
+        request.resource.data.keys().hasOnly(['classroomId', 'role', 'createdByUid']) &&
+        request.resource.data.createdByUid == request.auth.uid &&
+        request.resource.data.role in JOIN_CODE_GRANTABLE_ROLES() &&
+        exists(/databases/$(database)/documents/classrooms/$(request.resource.data.classroomId)) &&
+        get(/databases/$(database)/documents/classrooms/$(request.resource.data.classroomId))
+          .data.members[request.auth.uid].role in JOIN_CODE_CREATOR_ROLES();
       allow update, delete: if false;
     }
 
@@ -913,8 +993,9 @@ service cloud.firestore {
     //
     // This version fixes all three by checking, per branch, exactly
     // which fields are allowed to change (`diff().affectedKeys()
-    // .hasOnly([...])`, the same pattern this file's own isSelfOnlyJoin()
-    // helper already established for classrooms) and validating the
+    // .hasOnly([...])`, the same "diff the request against the existing
+    // resource, allowlist only the fields that are allowed to change"
+    // pattern this file uses throughout) and validating the
     // shape of whatever gets appended to reviewHistory, matching
     // services/lessonPlanReviewService.js's actual behavior field-for-
     // field (its own nextRoundNumber()/closeCurrentRound() split — see
@@ -2438,31 +2519,60 @@ service cloud.firestore {
   }
 }
 
-// A non-member may update a classroom ONLY to add exactly their own
-// uid to memberUids/members — nothing else may change. Every other
-// top-level field (teams, notebooks, settings, learningActivities,
-// ownerUid, classroomJoinCode, etc.) must be byte-for-byte identical
-// to what it was before the write.
+// REMOVED (joinCodes enumeration remediation): this function used to
+// gate a non-member's direct-client self-join write on
+// classrooms/{classroomId}'s `update` rule above. It correctly
+// constrained the SHAPE of such a write (additive, self-uid-only, role
+// restricted to ['teacher', 'program_manager'] — closing a prior,
+// separate privilege-escalation gap where a self-joiner could claim
+// any role at all, including 'owner') but never independently verified
+// the caller had actually read a valid join code — knowing/guessing a
+// bare classroomId was already sufficient to pass every check here.
+// Self-joining a classroom by code is now handled entirely by the
+// rate-limited, code-verifying `joinClassroomByCode` Cloud Function
+// (functions/src/classroomJoin/), which performs the equivalent write
+// via the Admin SDK — not subject to this rules file at all — after
+// confirming a real code server-side. There is no longer any direct-
+// client path for a non-member to add themselves to a classroom; see
+// the `update` rule above and tests/rules/joinCodesReadSecurity.rules.test.js
+// for the regression proof.
+
+// Shared by joinCodes/{code}'s own `create` rule above (forged-mapping
+// remediation) — kept as two separate, named lists rather than one,
+// because they answer two genuinely different questions:
 //
-// SECURITY FIX (Programme Manager Weekly Plan Review, join-code hardening):
-// this rule previously placed NO constraint at all on the ROLE a
-// self-joiner could claim for themselves — only on which uid/fields
-// could change. A self-join write could therefore have set
-// members[uid].role to 'owner' (or anything else) and gone entirely
-// undetected by this check, a real privilege-escalation gap that
-// predates this feature. Closed here by requiring the claimed role be
-// one of exactly the two this app's own join-code UI ever grants via
-// self-join (see services/workspaceService.js's own
-// SELF_JOINABLE_ROLES, kept in sync with this list) — 'owner' can only
-// ever be set by createClassroomWithOwner() (a create, not this update
-// path) or a future transfer-ownership flow, never by a self-join.
-function isSelfOnlyJoin(request, resource) {
-  return request.auth.uid in request.resource.data.memberUids &&
-    !(request.auth.uid in resource.data.memberUids) &&
-    request.resource.data.memberUids.size() == resource.data.memberUids.size() + 1 &&
-    request.resource.data.members.diff(resource.data.members).affectedKeys().hasOnly([request.auth.uid]) &&
-    request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members', 'memberUids']) &&
-    request.resource.data.members[request.auth.uid].role in ['teacher', 'program_manager'];
+//   JOIN_CODE_GRANTABLE_ROLES — what role may a join code itself grant
+//   to whoever redeems it? Must stay in sync with
+//   js/services/workspaceService.js's own SELF_JOINABLE_ROLES and
+//   functions/src/classroomJoin/config.js's own SELF_JOINABLE_ROLES —
+//   all three lists exist because this rules file, the browser bundle,
+//   and the Cloud Functions bundle cannot share a single JS import.
+//
+//   JOIN_CODE_CREATOR_ROLES — which EXISTING members may create a
+//   mapping at all? Deliberately a DIFFERENT list: OWNER is never
+//   self-joinable (owner can only ever be set by
+//   createClassroomWithOwner() or a future transfer-ownership flow),
+//   but an owner obviously must be able to generate/share their own
+//   classroom's join codes — see ui/views/StudentAccessView.js's
+//   "Generate Classroom ID"/"Copy Code" actions, available to any real
+//   member there, not merely self-joinable ones. VIEWER is deliberately
+//   EXCLUDED: config/memberRoles.js's own ROLE_PERMISSIONS table grants
+//   it zero permissions of any kind, by design (a read-only role has
+//   no business inviting anyone to manage the classroom). STUDENT,
+//   PARENT, and HEAD_MASTER are excluded for a different reason: per
+//   config/memberRoles.js's own header comment, these are reserved,
+//   provider-agnostic PLACEHOLDERS — no code path anywhere in this app
+//   has ever assigned any of them to a real uid in `members`/
+//   `memberUids`; there is no real "student member" to reason about
+//   including or excluding here, since students never appear in this
+//   map at all (see classrooms/{classroomId}'s own studentSessionLinks
+//   comment above for how real students are actually tracked).
+function JOIN_CODE_GRANTABLE_ROLES() {
+  return ['teacher', 'program_manager'];
+}
+
+function JOIN_CODE_CREATOR_ROLES() {
+  return ['owner', 'teacher', 'program_manager'];
 }
 
 // LessonPlan (Phase 3 hardening) — see that match block's own header

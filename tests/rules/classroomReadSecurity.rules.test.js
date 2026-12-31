@@ -20,9 +20,12 @@
  *   - the new `secrets` subcollection is fully server-only for every
  *     caller, including a classroom member
  *   - `list` is still unconditionally denied
- *   - the co-teacher self-join path (addSelfAsMember's own additive
- *     `update`, via createJoinCodeMapping's isSelfOnlyJoin()) is
- *     completely unaffected by any of the above
+ *   - the co-teacher self-join path is now (as of the separate
+ *     joinCodes enumeration remediation) ONLY possible via the
+ *     rate-limited joinClassroomByCode Cloud Function (Admin SDK) —
+ *     the former direct-client addSelfAsMember()/isSelfOnlyJoin() path
+ *     is proven closed below, and read access for an already-joined
+ *     co-teacher is proven unaffected by that change
  *
  * Run via:
  *   firebase emulators:exec --only firestore \
@@ -214,15 +217,10 @@ describe('classrooms/{id}/secrets/{doc} — fully server-only, even for a classr
   });
 });
 
-describe('Co-teacher self-join path — unaffected by this remediation', () => {
-  test('addSelfAsMember()\'s own narrow, additive update still succeeds for a non-member redeeming a real join code', async () => {
+describe('Co-teacher self-join path — SUPERSEDED by the joinCodes enumeration remediation (see tests/rules/joinCodesReadSecurity.rules.test.js and tests/functions/classroomJoin/classroomJoinEndpoints.emulator.test.js for that remediation\'s own full coverage); this describe block now proves the direct-client write is closed, and that read access for an already-joined co-teacher is still correct once membership is granted the new, server-side way', () => {
+  test('SUPERSEDED, PROVEN CLOSED: a non-member can no longer self-join via a direct client update() at all, with or without a real join code — addSelfAsMember()\'s former direct-client write path now requires the rate-limited joinClassroomByCode Cloud Function instead (isSelfOnlyJoin() removed from this rule entirely)', async () => {
     const db = asCoTeacher();
-    // Mirrors repositories/firestoreClassroomRepository.js's own
-    // addSelfAsMember() exactly: merge-only members/memberUids, nothing
-    // else touched. This never needs, checks, or creates a
-    // studentSessionLinks entry at all — it only ever depends on
-    // memberUids, completely orthogonal to this release's changes.
-    await assertSucceeds(
+    await assertFails(
       setDoc(
         doc(db, 'classrooms', CLASSROOM_A),
         {
@@ -234,16 +232,19 @@ describe('Co-teacher self-join path — unaffected by this remediation', () => {
     );
   });
 
-  test('once joined, the new co-teacher can read the classroom via memberUids — no session link involved at all', async () => {
+  test('once joined (now only ever via the Admin-SDK joinClassroomByCode Cloud Function — simulated here via withSecurityRulesDisabled(), exactly as a real redemption would write it), the new co-teacher can read the classroom via memberUids — no session link involved at all, and this file\'s own classroom-read remediation is unaffected by the OTHER fix above', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), 'classrooms', CLASSROOM_A),
+        {
+          members: { [CO_TEACHER]: { role: 'teacher', displayName: 'Co-Teacher', joinedAt: '2026-12-19T00:00:00.000Z' } },
+          memberUids: ['teacher-a-uid', CO_TEACHER],
+        },
+        { merge: true }
+      );
+    });
+
     const db = asCoTeacher();
-    await setDoc(
-      doc(db, 'classrooms', CLASSROOM_A),
-      {
-        members: { [CO_TEACHER]: { role: 'teacher', displayName: 'Co-Teacher', joinedAt: '2026-12-19T00:00:00.000Z' } },
-        memberUids: ['teacher-a-uid', CO_TEACHER],
-      },
-      { merge: true }
-    );
     await assertSucceeds(getDoc(doc(db, 'classrooms', CLASSROOM_A)));
 
     // And still never gets (or needs) a studentSessionLinks entry of
@@ -252,7 +253,7 @@ describe('Co-teacher self-join path — unaffected by this remediation', () => {
     await assertFails(getDoc(doc(db, 'classrooms', CLASSROOM_A, 'studentSessionLinks', CO_TEACHER)));
   });
 
-  test('joinCodes/{code} resolution for the co-teacher flow is unaffected', async () => {
-    await assertSucceeds(getDoc(doc(asCoTeacher(), 'joinCodes', 'JOINCO')));
+  test('joinCodes/{code} direct client read is now denied too (joinCodes enumeration remediation) — the co-teacher join flow resolves codes via the joinClassroomByCode Cloud Function instead', async () => {
+    await assertFails(getDoc(doc(asCoTeacher(), 'joinCodes', 'JOINCO')));
   });
 });

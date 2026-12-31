@@ -139,9 +139,19 @@ export class ClassroomRepository {
    * ensureProgramManagerJoinCode(). `role` is the role redeeming this
    * specific code will grant (baked in at generation time by whichever
    * invite tile created it — never chosen by the person redeeming it).
+   *
+   * `createdByUid` (joinCodes forged-mapping remediation): the real
+   * Firebase uid of the authorized classroom member creating this
+   * mapping, required by firestore.rules' own `joinCodes/{code}`
+   * `create` rule (must equal `request.auth.uid` — never a value the
+   * caller could spoof to claim a different creator), and
+   * independently re-checked server-side at REDEMPTION time by
+   * functions/src/classroomJoin/classroomJoinRepository.js's
+   * resolveJoinCodeAdmin() against the classroom's CURRENT member list
+   * (not merely its membership at creation time).
    */
   // eslint-disable-next-line no-unused-vars
-  async createJoinCodeMapping(code, classroomId, role) {
+  async createJoinCodeMapping(code, classroomId, role, createdByUid) {
     throw new Error('ClassroomRepository.createJoinCodeMapping() must be implemented by a subclass');
   }
 
